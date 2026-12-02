@@ -23,8 +23,8 @@ import {
   Badge,
   Box,
   Flex,
+  IconButton,
   Text,
-  TextField,
 } from "@radix-ui/themes";
 
 import {
@@ -33,10 +33,15 @@ import {
   Search,
   UserCheck,
   Users,
+  X,
 } from "lucide-react";
 
 import CreateGroupDialog from "../group/CreateGroupDialog";
 import ProfileMenu from "../account/ProfileMenu";
+import { SettingsInputItem } from "../../settings/ui";
+
+/** Conversation rows: divider starts under the name (padding + avatar + gap). */
+const ROW_STYLE = { "--divider-inset": "4.125rem" } as React.CSSProperties;
 import { PENDING_CONVERSATION_KEY } from "@/app/lib/apiError";
 
 import API_ENDPOINTS, {
@@ -1908,49 +1913,43 @@ const ChatSidebar: React.FC<
           SEARCH
       ==================================================== */}
 
-      <Box className="px-4 py-3">
-        <TextField.Root
-          ref={searchInputRef}
-          placeholder="Search people..."
-          value={searchQuery}
-          onChange={(event) =>
-            setSearchQuery(
-              event.target.value,
-            )
-          }
-          size="2"
-        >
-          <TextField.Slot>
-            {searchLoading ? (
-              <Loader2
-                size={16}
-                className="animate-spin"
-              />
-            ) : (
-              <Search size={16} />
-            )}
-          </TextField.Slot>
-
-          {searchQuery && (
-            <TextField.Slot side="right">
-              <button
-                type="button"
-                onClick={
-                  handleClearSearch
-                }
-                aria-label="Clear search"
-                className="cursor-pointer text-xs text-muted-foreground transition hover:text-foreground"
-              >
-                ✕
-              </button>
-            </TextField.Slot>
-          )}
-        </TextField.Root>
+      <Box className="px-3 py-3">
+        {/* Search as a Settings row, like the rest of the app. */}
+        <div className="settings-group">
+          <SettingsInputItem
+            ref={searchInputRef}
+            icon={
+              searchLoading ? (
+                <Loader2 size={16} className="animate-spin" />
+              ) : (
+                <Search size={16} />
+              )
+            }
+            placeholder="Search people..."
+            aria-label="Search people"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            trailing={
+              searchQuery ? (
+                <IconButton
+                  type="button"
+                  size="1"
+                  variant="ghost"
+                  color="gray"
+                  aria-label="Clear search"
+                  onClick={handleClearSearch}
+                >
+                  <X size={14} />
+                </IconButton>
+              ) : undefined
+            }
+          />
+        </div>
 
         {isPublicIdSearch && (
           <Text
             size="1"
-            className="mt-1 block px-1 text-muted-foreground"
+            className="mt-1.5 block px-3.5 text-muted-foreground"
           >
             Search by public ID
           </Text>
@@ -1966,7 +1965,9 @@ const ChatSidebar: React.FC<
           grows with long previews, so rows never
           truncated. This one can't scroll sideways. */}
       <div className="min-h-0 w-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
-        <Box className="min-w-0 px-2 pb-4">
+        <Box className="min-w-0 px-3 pb-4">
+          {/* One Settings card; each conversation is a row. */}
+          <div className="settings-group">
           <AnimatePresence mode="popLayout">
             {/* =================================================
                 PUBLIC ID SEARCH
@@ -2002,7 +2003,8 @@ const ChatSidebar: React.FC<
                           user,
                         )
                       }
-                      className="m-2 mb-1 cursor-pointer rounded-2xl p-3 transition-colors hover:bg-[color-mix(in_oklch,var(--input)_30%,transparent)]"
+                      className="cursor-pointer px-3.5 py-2.5 transition-colors hover:bg-[var(--gray-a3)]"
+                      style={ROW_STYLE}
                     >
                       <Flex
                         align="center"
@@ -2177,11 +2179,13 @@ const ChatSidebar: React.FC<
                           conversation,
                         )
                       }
-                      className={`m-2 mb-1 cursor-pointer rounded-2xl p-3 transition-colors ${
+                      aria-current={isSelected ? "page" : undefined}
+                      className={`cursor-pointer px-3.5 py-2.5 transition-colors ${
                         isSelected
-                          ? "bg-[var(--luma-field)]"
-                          : "hover:bg-[color-mix(in_oklch,var(--input)_30%,transparent)]"
+                          ? "bg-[var(--accent-a3)]"
+                          : "hover:bg-[var(--gray-a3)]"
                       }`}
+                      style={ROW_STYLE}
                     >
                       <Flex
                         align="center"
@@ -2401,6 +2405,7 @@ const ChatSidebar: React.FC<
               </Flex>
             )}
           </AnimatePresence>
+          </div>
         </Box>
       </div>
     </Flex>

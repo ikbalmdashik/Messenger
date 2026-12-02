@@ -56,13 +56,14 @@ import {
   PageActions,
   SettingsGroup,
   SettingsItem,
-  SettingsDialog,
   SettingsInputItem,
+  FieldMessage,
   SettingsPage,
   SettingsTextAreaItem,
   useReviewFlow,
   useSubPage,
 } from "./ui";
+import { AppModal } from "../shared/AppModal";
 import { changed, ChangeItem } from "../shared/useConfirm";
 import {
   cleanUsernameInput,
@@ -290,7 +291,7 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
   const listDialog = (() => {
     if (dialogId === "add-social") {
       return (
-        <SettingsDialog
+        <AppModal
           {...dialog}
           icon={Link2}
           title="Add social link"
@@ -301,13 +302,13 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
               saveSocials(socialChanges(null, link), [...contact.socials, link])
             }
           />
-        </SettingsDialog>
+        </AppModal>
       );
     }
 
     if (openedSocial && socialIndex !== null && dialogId?.startsWith("edit-")) {
       return (
-        <SettingsDialog
+        <AppModal
           {...dialog}
           icon={Link2}
           title="Edit social link"
@@ -324,13 +325,13 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
               )
             }
           />
-        </SettingsDialog>
+        </AppModal>
       );
     }
 
     if (openedSocial && socialIndex !== null && dialogId?.startsWith("delete-")) {
       return (
-        <SettingsDialog
+        <AppModal
           {...dialog}
           icon={Trash2}
           tone="danger"
@@ -352,13 +353,13 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
               }
             />
           </SettingsGroup>
-        </SettingsDialog>
+        </AppModal>
       );
     }
 
     if (dialogId === "add-education") {
       return (
-        <SettingsDialog
+        <AppModal
           {...dialog}
           icon={GraduationCap}
           title="Add education"
@@ -372,13 +373,13 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
               ])
             }
           />
-        </SettingsDialog>
+        </AppModal>
       );
     }
 
     if (openedEducation && educationIndex !== null && dialogId?.startsWith("edit-")) {
       return (
-        <SettingsDialog
+        <AppModal
           {...dialog}
           icon={GraduationCap}
           title="Edit education"
@@ -395,13 +396,13 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
               )
             }
           />
-        </SettingsDialog>
+        </AppModal>
       );
     }
 
     if (openedEducation && educationIndex !== null && dialogId?.startsWith("delete-")) {
       return (
-        <SettingsDialog
+        <AppModal
           {...dialog}
           icon={Trash2}
           tone="danger"
@@ -423,7 +424,7 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
               }
             />
           </SettingsGroup>
-        </SettingsDialog>
+        </AppModal>
       );
     }
 
@@ -434,7 +435,7 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
     switch (editing) {
       case "name":
         return (
-          <SettingsDialog
+          <AppModal
             {...dialog}
             icon={UserRound}
             title="Change name"
@@ -453,12 +454,12 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
                 })
               }
             />
-          </SettingsDialog>
+          </AppModal>
         );
 
       case "username":
         return (
-          <SettingsDialog
+          <AppModal
             {...dialog}
             icon={AtSign}
             title="Change username"
@@ -489,12 +490,12 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
               }
             />
 
-          </SettingsDialog>
+          </AppModal>
         );
 
       case "email":
         return (
-          <SettingsDialog
+          <AppModal
             {...dialog}
             icon={Mail}
             title="Change public email"
@@ -531,12 +532,12 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
                 />
               </SettingsGroup>
             )}
-          </SettingsDialog>
+          </AppModal>
         );
 
       case "phone":
         return (
-          <SettingsDialog
+          <AppModal
             {...dialog}
             icon={Phone}
             title="Change phone"
@@ -554,12 +555,12 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
                 save(changed("Phone", profile.phone, value), { phone: value })
               }
             />
-          </SettingsDialog>
+          </AppModal>
         );
 
       case "website":
         return (
-          <SettingsDialog
+          <AppModal
             {...dialog}
             icon={Globe}
             title="Change website"
@@ -583,12 +584,12 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
                 )
               }
             />
-          </SettingsDialog>
+          </AppModal>
         );
 
       case "address":
         return (
-          <SettingsDialog
+          <AppModal
             {...dialog}
             icon={MapPin}
             title="Change address"
@@ -612,7 +613,7 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
                 );
               }}
             />
-          </SettingsDialog>
+          </AppModal>
         );
 
       default:
@@ -1114,9 +1115,7 @@ const UsernameEditor = ({
         (status === "invalid" ? (
           <FieldError message={message} />
         ) : (
-          <Text size="1" color="green" as="p" mt="1" className="px-3">
-            {message}
-          </Text>
+          <FieldMessage type="success" message={message} />
         ))}
     </form>
   );

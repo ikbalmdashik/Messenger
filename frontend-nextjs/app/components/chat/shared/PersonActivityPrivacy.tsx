@@ -5,7 +5,18 @@ import React, { useEffect, useState } from "react";
 import axios from "axios";
 import { toast } from "sonner";
 
-import { Box, Button, Flex, Select, Text } from "@radix-ui/themes";
+import { Text } from "@radix-ui/themes";
+import {
+  Check,
+  CheckCheck,
+  Circle,
+  Clock,
+  Eye,
+  EyeClosed,
+  EyeOff,
+  PenLine,
+  RotateCcw,
+} from "lucide-react";
 
 import API_ENDPOINTS, {
   ActivityKey,
@@ -14,6 +25,8 @@ import API_ENDPOINTS, {
   UserActivityPrivacy,
 } from "@/app/routes/api";
 import { getErrorMessage } from "@/app/lib/apiError";
+import { AppModal } from "../../shared/AppModal";
+import { SettingsGroup, SettingsItem } from "../../settings/ui";
 
 const ROWS: { key: ActivityKey; label: string }[] = [
   { key: "onlineStatus", label: "See when I'm online" },
@@ -21,6 +34,14 @@ const ROWS: { key: ActivityKey; label: string }[] = [
   { key: "readReceipts", label: "See when I've read" },
   { key: "typingIndicator", label: "See when I'm typing" },
 ];
+
+/** Same icons as Settings → Privacy → Activity status. */
+const ROW_ICONS: Record<ActivityKey, React.ReactNode> = {
+  onlineStatus: <Circle size={16} />,
+  lastSeen: <Clock size={16} />,
+  readReceipts: <CheckCheck size={16} />,
+  typingIndicator: <PenLine size={16} />,
+};
 
 const EMPTY: ActivityOverride = {
   onlineStatus: null,
@@ -66,6 +87,8 @@ const PersonActivityPrivacy: React.FC<PersonActivityPrivacyProps> = ({
   const [override, setOverride] = useState<ActivityOverride>(EMPTY);
   const [defaults, setDefaults] = useState<UserActivityPrivacy | null>(null);
   const [saving, setSaving] = useState(false);
+  /** The item whose choices are open in the modal. */
+  const [editing, setEditing] = useState<ActivityKey | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -117,7 +140,7 @@ const PersonActivityPrivacy: React.FC<PersonActivityPrivacyProps> = ({
 
   if (!defaults) {
     return (
-      <Text size="1" color="gray">
+      <Text size="1" color="gray" className="block px-3.5 py-2.5">
         Loading…
       </Text>
     );
@@ -125,54 +148,90 @@ const PersonActivityPrivacy: React.FC<PersonActivityPrivacyProps> = ({
 
   const customised = ROWS.some((row) => override[row.key] !== null);
 
+  /** "Default (show)" / "Show" / "Hide". */
+  const describe = (key: ActivityKey) => {
+    const value = toValue(override[key]);
+    return value === "default"
+      ? `Default (${defaultShows(defaults, key) ? "show" : "hide"})`
+      : value === "show"
+        ? "Show"
+        : "Hide";
+  };
+
+  const opened = ROWS.find((row) => row.key === editing) ?? null;
+
+  // Rows straight in the section card, with dividers.
   return (
-    <Flex direction="column" gap="2">
-      <Text size="1" color="gray">
+    <>
+      <Text size="1" color="gray" className="block px-3.5 py-2.5">
         What {name} can see. &ldquo;Default&rdquo; follows Settings → Privacy.
       </Text>
 
       {ROWS.map((row) => (
-        <Flex key={row.key} align="center" justify="between" gap="2">
-          <Text size="2" className="min-w-0 truncate">
-            {row.label}
-          </Text>
-
-          <Box className="shrink-0">
-            <Select.Root
-              size="1"
-              value={toValue(override[row.key])}
-              disabled={saving}
-              onValueChange={(value) =>
-                void save({ [row.key]: fromValue(value) })
-              }
-            >
-              <Select.Trigger className="w-32" />
-              <Select.Content>
-                <Select.Item value="default">
-                  Default ({defaultShows(defaults, row.key) ? "show" : "hide"})
-                </Select.Item>
-                <Select.Item value="show">Show</Select.Item>
-                <Select.Item value="hide">Hide</Select.Item>
-              </Select.Content>
-            </Select.Root>
-          </Box>
-        </Flex>
+        <SettingsItem
+          key={row.key}
+          icon={ROW_ICONS[row.key]}
+          label={row.label}
+          value={describe(row.key)}
+          disabled={saving}
+          onClick={() => setEditing(row.key)}
+        />
       ))}
 
       {customised && (
-        <Flex justify="end">
-          <Button
-            size="1"
-            variant="ghost"
-            color="gray"
-            disabled={saving}
-            onClick={() => void save({ ...EMPTY })}
-          >
-            Use my defaults
-          </Button>
-        </Flex>
+        <SettingsItem
+          icon={<RotateCcw size={16} />}
+          label="Use my defaults"
+          chevron={false}
+          disabled={saving}
+          onClick={() => void save({ ...EMPTY })}
+        />
       )}
-    </Flex>
+
+      {/* The choices for one item, in the app's modal. */}
+      {opened && (
+        <AppModal
+          icon={EyeClosed}
+          title={opened.label}
+          description={`For ${name}. "Default" follows Settings → Privacy.`}
+          onClose={() => setEditing(null)}
+        >
+          <SettingsGroup>
+            {(
+              [
+                {
+                  value: "default",
+                  label: `Default (${defaultShows(defaults, opened.key) ? "show" : "hide"})`,
+                  icon: <RotateCcw size={16} />,
+                },
+                { value: "show", label: "Show", icon: <Eye size={16} /> },
+                { value: "hide", label: "Hide", icon: <EyeOff size={16} /> },
+              ] as const
+            ).map((choice) => (
+              <SettingsItem
+                key={choice.value}
+                icon={choice.icon}
+                label={choice.label}
+                disabled={saving}
+                onClick={() => {
+                  setEditing(null);
+                  if (choice.value !== toValue(override[opened.key])) {
+                    void save({ [opened.key]: fromValue(choice.value) });
+                  }
+                }}
+                trailing={
+                  choice.value === toValue(override[opened.key]) ? (
+                    <Check size={18} className="shrink-0 text-[var(--accent-11)]" />
+                  ) : (
+                    <span className="w-[18px] shrink-0" />
+                  )
+                }
+              />
+            ))}
+          </SettingsGroup>
+        </AppModal>
+      )}
+    </>
   );
 };
 

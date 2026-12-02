@@ -19,11 +19,11 @@ import {
   SettingsPasswordItem,
   SettingsGroup,
   SettingsItem,
-  SettingsDialog,
   SettingsPage,
   useReviewFlow,
   useSubPage,
 } from "./ui";
+import { AppModal } from "../shared/AppModal";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -51,6 +51,10 @@ const MailAccountSection: React.FC<MailAccountSectionProps> = ({
   const [confirmPassword, setConfirmPassword] = useState("");
   /** Errors show once Next is pressed. */
   const [submitted, setSubmitted] = useState(false);
+  /** The server's answer when changing the password failed. */
+  const [passwordServerError, setPasswordServerError] = useState<string | null>(
+    null,
+  );
 
   const load = useCallback(async () => {
     try {
@@ -76,6 +80,7 @@ const MailAccountSection: React.FC<MailAccountSectionProps> = ({
     setPassword("");
     setConfirmPassword("");
     setSubmitted(false);
+    setPasswordServerError(null);
   }, [page]);
 
   const emailError = (() => {
@@ -135,6 +140,7 @@ const MailAccountSection: React.FC<MailAccountSectionProps> = ({
 
     try {
       setSaving(true);
+      setPasswordServerError(null);
 
       await axios.post(
         API_ENDPOINTS.ChangePassword,
@@ -145,7 +151,9 @@ const MailAccountSection: React.FC<MailAccountSectionProps> = ({
       toast.success("Password changed.");
       close();
     } catch (error) {
-      toast.error(getErrorMessage(error, "Couldn't change your password."));
+      setPasswordServerError(
+        getErrorMessage(error, "Couldn't change your password."),
+      );
     } finally {
       setSaving(false);
     }
@@ -159,7 +167,7 @@ const MailAccountSection: React.FC<MailAccountSectionProps> = ({
 
   const editor =
     page === "edit-email" ? (
-      <SettingsDialog
+      <AppModal
         icon={Mail}
         title="Change sign-in email"
         description="We'll send a link there. Your sign-in email changes after you open it, and we'll let your current address know."
@@ -194,13 +202,14 @@ const MailAccountSection: React.FC<MailAccountSectionProps> = ({
           </SettingsGroup>
           <FieldError message={submitted ? emailError : null} />
         </form>
-      </SettingsDialog>
+      </AppModal>
     ) : // Change password
     page === "edit-password" ? (
-      <SettingsDialog
+      <AppModal
         icon={Lock}
         title="Change password"
         description="Every chat profile in this account uses this password. Next, you'll verify it's you."
+        error={passwordServerError}
         onClose={close}
       >
         <form
@@ -237,7 +246,7 @@ const MailAccountSection: React.FC<MailAccountSectionProps> = ({
             message={submitted ? (passwordError ?? confirmError) : null}
           />
         </form>
-      </SettingsDialog>
+      </AppModal>
     ) : null;
 
   /* ---------- Item pages: current value, then "Change …" ---------- */

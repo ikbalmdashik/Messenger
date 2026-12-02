@@ -2,16 +2,16 @@
 
 import React, { useCallback, useRef, useState } from "react";
 
-import { AlertDialog, Box } from "@radix-ui/themes";
 
 import { ArrowRight, TriangleAlert, type LucideIcon } from "lucide-react";
 
-import { SettingsItem } from "../settings/ui";
+import { DialogTone, inferDialogIcon } from "./DialogParts";
 import {
-  DialogHeader,
-  DialogTone,
-  inferDialogIcon,
-} from "./DialogParts";
+  AppModal,
+  ModalAction,
+  ModalActionRows,
+  ModalList,
+} from "./AppModal";
 
 /**
  * One changed value shown as "Label: before → after".
@@ -67,10 +67,20 @@ export const ChangeList: React.FC<{
   changes: ChangeItem[];
   /** A row after the changes, in the same card (e.g. "Next"). */
   action?: React.ReactNode;
-}> = ({ changes, action }) => (
+  /** An explanation row before the changes, in the same card. */
+  intro?: React.ReactNode;
+}> = ({ changes, action, intro }) => (
   // Same rows and dividers as the Settings cards, on the
   // input-field background so it sits well in a dialog.
   <div className="settings-group change-list max-h-72 overflow-y-auto text-left">
+    {intro && (
+      <div
+        className="px-3.5 py-2.5 text-sm leading-snug text-pretty text-[var(--gray-11)]"
+        style={{ "--divider-inset": "0.875rem" } as React.CSSProperties}
+      >
+        {intro}
+      </div>
+    )}
     {changes.map((change, index) => (
       <div
         key={`${change.label}-${index}`}
@@ -135,68 +145,51 @@ export const useConfirm = () => {
     });
   }, []);
 
-  /** The confirm action as a Settings row. */
-  const confirmRow = (
-    <SettingsItem
-      icon={options?.danger ? <TriangleAlert size={16} /> : <ArrowRight size={16} />}
-      label={options?.confirmLabel ?? "Confirm"}
-      danger={options?.danger}
-      chevron={false}
-      onClick={() => settle(true)}
-    />
-  );
+  /** The confirm action, as the modal's row. */
+  const confirmAction: ModalAction = {
+    label: options?.confirmLabel ?? "Confirm",
+    icon: options?.danger ? <TriangleAlert size={16} /> : <ArrowRight size={16} />,
+    danger: options?.danger,
+    onClick: () => settle(true),
+  };
 
+  // Built on the app's one modal: change AppModal, change all.
   const confirmDialog = (
-    <AlertDialog.Root
+    <AppModal
       open={options !== null}
       onOpenChange={(open) => {
-        if (!open) {
-          settle(false);
-        }
+        if (!open) settle(false);
       }}
+      icon={
+        options?.icon ??
+        inferDialogIcon(
+          `${options?.title ?? ""} ${options?.confirmLabel ?? ""}`,
+          options?.danger,
+        )
+      }
+      tone={options?.tone ?? (options?.danger ? "danger" : "accent")}
+      title={options?.title}
+      // The description goes into the card below, like "Delete chat".
     >
-      <AlertDialog.Content maxWidth="440px">
-        <DialogHeader
-          icon={
-            options?.icon ??
-            inferDialogIcon(
-              `${options?.title ?? ""} ${options?.confirmLabel ?? ""}`,
-              options?.danger,
-            )
-          }
-          tone={options?.tone ?? (options?.danger ? "danger" : "accent")}
-          title={options?.title}
-          description={options?.description}
+      {options?.changes && options.changes.length > 0 ? (
+        // What changes, then the action, in one card.
+        <ChangeList
+          intro={options.description}
+          changes={options.changes}
+          action={<ModalActionRows actions={[confirmAction]} />}
         />
-
-        {/* Settings look: what changes / happens, then the
-            action, all as rows in one card. */}
-        <Box mt="5" className="text-left">
-          {options?.changes && options.changes.length > 0 ? (
-            <ChangeList changes={options.changes} action={confirmRow} />
-          ) : (
-            <div className="settings-group change-list">
-              {options?.consequences?.map((item, index) => (
-                <div
-                  key={index}
-                  className="flex items-start gap-2.5 px-3.5 py-2.5 text-sm text-[var(--gray-12)]"
-                  style={{ "--divider-inset": "0.875rem" } as React.CSSProperties}
-                >
-                  <span
-                    aria-hidden
-                    className={`mt-[7px] size-1.5 shrink-0 rounded-full ${
-                      options?.danger ? "bg-[var(--red-9)]" : "bg-[var(--accent-9)]"
-                    }`}
-                  />
-                  <span className="min-w-0 flex-1 text-pretty">{item}</span>
-                </div>
-              ))}
-              {confirmRow}
-            </div>
-          )}
-        </Box>
-      </AlertDialog.Content>
-    </AlertDialog.Root>
+      ) : (
+        // What happens, then the action, in one card.
+        <ModalList
+          items={[
+            ...(options?.description ? [options.description] : []),
+            ...(options?.consequences ?? []),
+          ]}
+          tone={options?.danger ? "danger" : "accent"}
+          actions={[confirmAction]}
+        />
+      )}
+    </AppModal>
   );
 
   return { confirm, confirmDialog };

@@ -4,27 +4,33 @@ import React, { useEffect, useState } from "react";
 
 import axios from "axios";
 import Link from "next/link";
-import SettingsLink from "@/app/lib/settingsLink";
 import { toast } from "sonner";
 
 import {
-  AlertDialog,
   Avatar,
   Badge,
   Box,
   Button,
-  Card,
   Checkbox,
-  DropdownMenu,
   Flex,
   IconButton,
   ScrollArea,
   Select,
-  Separator,
   Text,
   TextArea,
   TextField,
 } from "@radix-ui/themes";
+import {
+  RowMenu,
+  SettingsGroup,
+  SettingsInputItem,
+  SettingsItem,
+} from "@/app/components/settings/ui";
+import { openSettingsAt } from "@/app/lib/settingsLink";
+import { AppModal, ModalActions } from "../../shared/AppModal";
+
+/** Member rows: divider starts under the name (padding + avatar + gap). */
+const MEMBER_ROW_STYLE = { "--divider-inset": "3.625rem" } as React.CSSProperties;
 
 import {
   ArrowLeft,
@@ -34,6 +40,7 @@ import {
   MoreHorizontal,
   Pencil,
   Search,
+  Settings,
   Shield,
   ShieldOff,
   TimerOff,
@@ -56,7 +63,6 @@ import useConfirm, {
   changed,
   ConfirmOptions,
 } from "../../shared/useConfirm";
-import { DialogActions, DialogHeader } from "../../shared/DialogParts";
 
 import UserPicker, {
   PickedUser,
@@ -540,7 +546,7 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
         </Box>
       )}
 
-      <ScrollArea type="auto" scrollbars="vertical">
+      <ScrollArea type="auto" scrollbars="vertical" className="panel-scroll">
         <Flex direction="column" gap="4" p="4">
           {/* ==================================================
               HEADER / INFO
@@ -638,7 +644,7 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
               HIGHLIGHTED ACTIONS
           ================================================== */}
 
-          <Flex gap="1">
+          <SettingsGroup>
             <HighlightAction
               icon={<UserPlus size={18} />}
               label="Add people"
@@ -669,9 +675,8 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
               disabled={busy}
               onClick={() => void deleteChat()}
             />
-          </Flex>
+          </SettingsGroup>
 
-          <Separator size="4" />
 
           {/* ==================================================
               MEMBERS
@@ -682,14 +687,14 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
             title={`Members (${group.members.length})`}
             open={membersOpen}
             onOpenChange={setMembersOpen}
+            flush
           >
           {selecting && (
             <Flex
               align="center"
               justify="between"
               gap="2"
-              mb="2"
-              className="rounded bg-[var(--accent-a3)] px-2 py-1.5"
+              className="bg-[var(--accent-a3)] px-3.5 py-2"
             >
               <Text size="2" weight="medium">
                 {selectedMembers.length} selected
@@ -708,7 +713,7 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
           )}
 
           {adding && (
-            <Card mb="2">
+            <Box px="3.5" py="3">
               <Flex direction="column" gap="3">
                 <UserPicker
                   selected={newMembers}
@@ -739,13 +744,12 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
                   </Button>
                 </Flex>
               </Flex>
-            </Card>
+            </Box>
           )}
 
           {group.members.length > 1 && (
-            <TextField.Root
-              size="2"
-              mb="2"
+            <SettingsInputItem
+              icon={<Search size={16} />}
               placeholder="Search members"
               aria-label="Search members"
               value={memberQuery}
@@ -755,13 +759,8 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
                   setMemberQuery("");
                 }
               }}
-            >
-              <TextField.Slot>
-                <Search size={14} />
-              </TextField.Slot>
-
-              {memberQuery && (
-                <TextField.Slot>
+              trailing={
+                memberQuery ? (
                   <IconButton
                     size="1"
                     variant="ghost"
@@ -771,18 +770,19 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
                   >
                     <X size={13} />
                   </IconButton>
-                </TextField.Slot>
-              )}
-            </TextField.Root>
+                ) : undefined
+              }
+            />
           )}
 
           {visibleMembers.length === 0 && (
-            <Text size="2" color="gray" className="block px-2 py-3 text-center">
+            <Text size="2" color="gray" className="block px-3.5 py-3">
               No members match &ldquo;{memberQuery.trim()}&rdquo;.
             </Text>
           )}
 
-          <Flex direction="column" gap="1">
+          {/* Rows straight in the card, with dividers. */}
+          <>
             {visibleMembers.map((member) => {
               const isMe = member.userId === currentUserId;
 
@@ -816,7 +816,8 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
                       ? () => toggleSelected(member.userId)
                       : undefined
                   }
-                  className={`rounded px-2 py-2 hover:bg-[var(--gray-a3)] ${
+                  style={MEMBER_ROW_STYLE}
+                  className={`px-3.5 py-2.5 hover:bg-[var(--gray-a3)] ${
                     selectable ? "cursor-pointer" : ""
                   } ${isSelected ? "bg-[var(--accent-a3)]" : ""} ${
                     selecting && !canRemove ? "opacity-60" : ""
@@ -883,8 +884,8 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
 
                   {selecting
                     ? canRemove && (
-                        <DropdownMenu.Root>
-                          <DropdownMenu.Trigger>
+                        <RowMenu
+                          trigger={
                             <IconButton
                               size="1"
                               variant="ghost"
@@ -895,79 +896,61 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
                             >
                               <MoreHorizontal size={16} />
                             </IconButton>
-                          </DropdownMenu.Trigger>
-
-                          <DropdownMenu.Content
-                            align="end"
-                            // React bubbles portal clicks to the
-                            // row, which would toggle selection
-                            // a second time.
-                            onClick={(event) => event.stopPropagation()}
-                          >
-                            <DropdownMenu.Item
-                              onSelect={() => toggleSelected(member.userId)}
-                            >
-                              <CheckSquare size={14} />
-                              {isSelected ? "Unselect" : "Select"}
-                            </DropdownMenu.Item>
-
-                            {selectedMembers.length < moderatable.length && (
-                              <DropdownMenu.Item
-                                onSelect={() =>
+                          }
+                          sections={[
+                            [
+                              {
+                                icon: <CheckSquare size={16} />,
+                                label: isSelected ? "Unselect" : "Select",
+                                onSelect: () => toggleSelected(member.userId),
+                              },
+                              {
+                                icon: <CheckSquare size={16} />,
+                                label: `Select all (${moderatable.length})`,
+                                hidden: selectedMembers.length >= moderatable.length,
+                                onSelect: () =>
                                   setSelectedIds(
                                     new Set(
                                       moderatable.map((item) => item.userId),
                                     ),
-                                  )
-                                }
-                              >
-                                <CheckSquare size={14} />
-                                Select all ({moderatable.length})
-                              </DropdownMenu.Item>
-                            )}
-
-                            <DropdownMenu.Separator />
-
-                            <DropdownMenu.Item
-                              disabled={selectedMembers.length === 0}
-                              onSelect={() => setSuspendTargets(selectedMembers)}
-                            >
-                              <TimerOff size={14} />
-                              Suspend {peopleLabel(selectedMembers)}…
-                            </DropdownMenu.Item>
-
-                            {selectedSuspended.length > 0 && (
-                              <DropdownMenu.Item
-                                onSelect={() =>
-                                  void unsuspendMembers(selectedSuspended)
-                                }
-                              >
-                                <TimerReset size={14} />
-                                Lift suspension ({selectedSuspended.length})
-                              </DropdownMenu.Item>
-                            )}
-
-                            <DropdownMenu.Item
-                              color="red"
-                              disabled={selectedMembers.length === 0}
-                              onSelect={() => void removeMembers(selectedMembers)}
-                            >
-                              <UserMinus size={14} />
-                              Remove {peopleLabel(selectedMembers)}
-                            </DropdownMenu.Item>
-
-                            <DropdownMenu.Separator />
-
-                            <DropdownMenu.Item onSelect={stopSelecting}>
-                              <X size={14} />
-                              Cancel selection
-                            </DropdownMenu.Item>
-                          </DropdownMenu.Content>
-                        </DropdownMenu.Root>
+                                  ),
+                              },
+                            ],
+                            [
+                              {
+                                icon: <TimerOff size={16} />,
+                                label: `Suspend ${peopleLabel(selectedMembers)}…`,
+                                disabled: selectedMembers.length === 0,
+                                onSelect: () => setSuspendTargets(selectedMembers),
+                              },
+                              {
+                                icon: <TimerReset size={16} />,
+                                label: `Lift suspension (${selectedSuspended.length})`,
+                                hidden: selectedSuspended.length === 0,
+                                onSelect: () =>
+                                  void unsuspendMembers(selectedSuspended),
+                              },
+                              {
+                                icon: <UserMinus size={16} />,
+                                label: `Remove ${peopleLabel(selectedMembers)}`,
+                                danger: true,
+                                disabled: selectedMembers.length === 0,
+                                onSelect: () => void removeMembers(selectedMembers),
+                              },
+                            ],
+                            [
+                              {
+                                icon: <X size={16} />,
+                                label: "Cancel selection",
+                                onSelect: stopSelecting,
+                              },
+                            ],
+                          ]}
+                        />
                       )
                     : hasActions && (
-                    <DropdownMenu.Root>
-                      <DropdownMenu.Trigger>
+                    <RowMenu
+                      trigger={
                         <IconButton
                           size="1"
                           variant="ghost"
@@ -977,40 +960,28 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
                         >
                           <MoreHorizontal size={16} />
                         </IconButton>
-                      </DropdownMenu.Trigger>
-
-                      <DropdownMenu.Content
-                            align="end"
-                            // React bubbles portal clicks to the
-                            // row, which would toggle selection
-                            // a second time.
-                            onClick={(event) => event.stopPropagation()}
-                          >
-                        {canRemove && (
-                          <>
-                            <DropdownMenu.Item
-                              onSelect={() => {
-                                setSelecting(true);
-                                setSelectedIds(new Set([member.userId]));
-                              }}
-                            >
-                              <CheckSquare size={14} />
-                              Select
-                            </DropdownMenu.Item>
-
-                            <DropdownMenu.Separator />
-                          </>
-                        )}
-
-                        {canPromote && (
-                          <DropdownMenu.Item
-                            onSelect={() =>
+                      }
+                      sections={[
+                        [
+                          {
+                            icon: <CheckSquare size={16} />,
+                            label: "Select",
+                            hidden: !canRemove,
+                            onSelect: () => {
+                              setSelecting(true);
+                              setSelectedIds(new Set([member.userId]));
+                            },
+                          },
+                        ],
+                        [
+                          {
+                            icon: <Shield size={16} />,
+                            label: "Make admin",
+                            hidden: !canPromote,
+                            onSelect: () =>
                               mutate(
                                 API_ENDPOINTS.SetGroupRole,
-                                {
-                                  userId: member.userId,
-                                  role: "ADMIN",
-                                },
+                                { userId: member.userId, role: "ADMIN" },
                                 `${member.fullName} is now an admin.`,
                                 {
                                   title: `Make ${member.fullName} an admin?`,
@@ -1026,23 +997,16 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
                                   ],
                                   confirmLabel: "Make admin",
                                 },
-                              )
-                            }
-                          >
-                            <Shield size={14} />
-                            Make admin
-                          </DropdownMenu.Item>
-                        )}
-
-                        {canDemote && (
-                          <DropdownMenu.Item
-                            onSelect={() =>
+                              ),
+                          },
+                          {
+                            icon: <ShieldOff size={16} />,
+                            label: isMe ? "Step down as admin" : "Dismiss as admin",
+                            hidden: !canDemote,
+                            onSelect: () =>
                               mutate(
                                 API_ENDPOINTS.SetGroupRole,
-                                {
-                                  userId: member.userId,
-                                  role: "MEMBER",
-                                },
+                                { userId: member.userId, role: "MEMBER" },
                                 undefined,
                                 {
                                   title: isMe
@@ -1057,105 +1021,73 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
                                       to: "Member",
                                     },
                                   ],
-                                  confirmLabel: isMe
-                                    ? "Step down"
-                                    : "Dismiss",
+                                  confirmLabel: isMe ? "Step down" : "Dismiss",
                                   danger: true,
                                 },
-                              )
-                            }
-                          >
-                            <ShieldOff size={14} />
-                            {isMe
-                              ? "Step down as admin"
-                              : "Dismiss as admin"}
-                          </DropdownMenu.Item>
-                        )}
-
-                        {canRemove && (
-                          <>
-                            {(canPromote || canDemote) && <DropdownMenu.Separator />}
-
-                            {suspendedUntil ? (
-                              <DropdownMenu.Item
-                                onSelect={() =>
-                                  void unsuspendMembers([member])
-                                }
-                              >
-                                <TimerReset size={14} />
-                                Lift suspension
-                              </DropdownMenu.Item>
-                            ) : (
-                              <DropdownMenu.Item
-                                onSelect={() =>
-                                  setSuspendTargets([member])
-                                }
-                              >
-                                <TimerOff size={14} />
-                                Suspend…
-                              </DropdownMenu.Item>
-                            )}
-
-                            <DropdownMenu.Item
-                              color="red"
-                              onSelect={() =>
-                                void removeMembers([member])
-                              }
-                            >
-                              <UserMinus size={14} />
-                              Remove from group
-                            </DropdownMenu.Item>
-                          </>
-                        )}
-                      </DropdownMenu.Content>
-                    </DropdownMenu.Root>
+                              ),
+                          },
+                        ],
+                        [
+                          {
+                            icon: <TimerReset size={16} />,
+                            label: "Lift suspension",
+                            hidden: !canRemove || !suspendedUntil,
+                            onSelect: () => void unsuspendMembers([member]),
+                          },
+                          {
+                            icon: <TimerOff size={16} />,
+                            label: "Suspend…",
+                            hidden: !canRemove || Boolean(suspendedUntil),
+                            onSelect: () => setSuspendTargets([member]),
+                          },
+                          {
+                            icon: <UserMinus size={16} />,
+                            label: "Remove from group",
+                            danger: true,
+                            hidden: !canRemove,
+                            onSelect: () => void removeMembers([member]),
+                          },
+                        ],
+                      ]}
+                    />
                   )}
                 </Flex>
               );
             })}
-          </Flex>
+          </>
           </Section>
 
           {/* ==================================================
               PERMISSIONS
           ================================================== */}
 
-          <Section icon={<Shield size={15} />} title="Who can…">
-          <Flex direction="column" gap="2">
+          <Section icon={<Shield size={15} />} title="Who can…" flush>
+            {(
+              Object.keys(PERMISSION_LABELS) as Array<keyof GroupPermissions>
+            ).map((action) => (
+              <SettingsItem
+                key={action}
+                label={PERMISSION_LABELS[action]}
+                value={
+                  group.permissions[action] === "ALL"
+                    ? "All members"
+                    : "Only admins"
+                }
+              />
+            ))}
+
             {isAdmin ? (
-              <SettingsLink
-                tab="groups"
-                className="text-xs text-[var(--accent-11)] hover:underline"
-              >
-                Change in Settings → Groups (requires verification)
-              </SettingsLink>
+              <SettingsItem
+                icon={<Settings size={16} />}
+                label="Change in Settings → Groups"
+                hint="Asks you to verify it's you"
+                onClick={() => openSettingsAt("groups")}
+              />
             ) : (
-              <Text size="1" color="gray">
+              <Text size="1" color="gray" className="block px-3.5 py-2.5">
                 Only admins can change these settings.
               </Text>
             )}
-
-            {(
-              Object.keys(PERMISSION_LABELS) as Array<
-                keyof GroupPermissions
-              >
-            ).map((action) => (
-              <Flex
-                key={action}
-                align="center"
-                justify="between"
-                gap="3"
-              >
-                <Text size="2">{PERMISSION_LABELS[action]}</Text>
-
-                <Badge variant="soft" color="gray">
-                  {group.permissions[action] === "ALL"
-                    ? "All members"
-                    : "Only admins"}
-                </Badge>
-              </Flex>
-            ))}
-          </Flex>
           </Section>
         </Flex>
       </ScrollArea>
@@ -1179,36 +1111,26 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
         onConfirm={(minutes) => void suspendMembers(minutes)}
       />
 
-      <AlertDialog.Root
+      <AppModal
         open={confirmLeave}
         onOpenChange={setConfirmLeave}
+        closeDisabled={busy}
+        icon={LogOut}
+        tone="danger"
+        title={<>Leave “{group.name}”?</>}
       >
-        <AlertDialog.Content maxWidth="420px">
-          <DialogHeader
-            icon={LogOut}
-            tone="danger"
-            title={<>Leave “{group.name}”?</>}
-            description={
-              <>
-                You&apos;ll stop receiving messages from this group.
-                {mustPickAdmin &&
-                  " You're the only admin, so choose who takes over before you leave."}
-              </>
-            }
-          />
-
-          {mustPickAdmin && (
-            <Flex direction="column" gap="1" mt="5">
-              <Text size="2" weight="medium" className="px-3">
-                New admin
-              </Text>
-
+        {mustPickAdmin && (
+          <SettingsGroup title="New admin">
+            <div className="p-2">
               <Select.Root
                 size="3"
                 value={newAdminId}
                 onValueChange={setNewAdminId}
               >
-                <Select.Trigger placeholder="Choose a member…" />
+                <Select.Trigger
+                  placeholder="Choose a member…"
+                  style={{ width: "100%" }}
+                />
                 <Select.Content>
                   {otherMembers.map((member) => (
                     <Select.Item
@@ -1220,21 +1142,29 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
                   ))}
                 </Select.Content>
               </Select.Root>
-            </Flex>
-          )}
+            </div>
+          </SettingsGroup>
+        )}
 
-          <DialogActions>
-            <Button
-              color="red"
-              onClick={leave}
-              loading={busy}
-              disabled={mustPickAdmin && !newAdminId}
-            >
-              {mustPickAdmin ? "Make admin & leave" : "Leave"}
-            </Button>
-          </DialogActions>
-        </AlertDialog.Content>
-      </AlertDialog.Root>
+        <ModalActions
+          info={[
+            "You'll stop receiving messages from this group.",
+            ...(mustPickAdmin
+              ? ["You're the only admin, so choose who takes over before you leave."]
+              : []),
+          ]}
+          actions={[
+            {
+              label: mustPickAdmin ? "Make admin & leave" : "Leave",
+              icon: <LogOut size={16} />,
+              danger: true,
+              loading: busy,
+              disabled: mustPickAdmin && !newAdminId,
+              onClick: () => void leave(),
+            },
+          ]}
+        />
+      </AppModal>
     </Flex>
   );
 };

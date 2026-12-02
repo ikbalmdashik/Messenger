@@ -6,7 +6,7 @@ import axios from "axios";
 import { useRouter } from "next/navigation";
 import { FormProvider, useForm } from "react-hook-form";
 
-import { AlertDialog, Box } from "@radix-ui/themes";
+import { AppModal, ModalActions } from "../../shared/AppModal";
 import { LogIn, Mail, MailPlus, Send } from "lucide-react";
 
 import API_ENDPOINTS, {
@@ -23,13 +23,11 @@ import {
 } from "@/app/components/auth/PasswordModal";
 import FullScreenSpinner from "@/app/components/spinner";
 import AuthShell, { AuthNotice } from "../AuthShell";
-import { DialogHeader } from "../../shared/DialogParts";
 import {
   FieldError,
   PageActions,
   SettingsGroup,
   SettingsInputItem,
-  SettingsItem,
 } from "../../settings/ui";
 
 type FormData = {
@@ -221,6 +219,8 @@ const MultiStepLogin = () => {
         {notice && <AuthNotice type={notice.type}>{notice.message}</AuthNotice>}
 
         <form
+          // Our own checks show as notices, not browser bubbles.
+          noValidate
           onSubmit={(event) => {
             event.preventDefault();
             void continueWithEmail();
@@ -269,48 +269,46 @@ const MultiStepLogin = () => {
       />
 
       {/* Unknown email (or no password yet): create account. */}
-      <AlertDialog.Root
+      <AppModal
         open={setupPrompt !== null}
         onOpenChange={(open) => {
-          if (!open && busy !== "setup") setSetupPrompt(null);
+          if (!open) setSetupPrompt(null);
         }}
+        closeDisabled={busy === "setup"}
+        icon={MailPlus}
+        title={
+          setupPrompt?.hasAccount
+            ? "Finish setting up your account"
+            : "No account for this email"
+        }
       >
-        <AlertDialog.Content maxWidth="420px">
-          <DialogHeader
-            icon={MailPlus}
-            closeDisabled={busy === "setup"}
-            title={
-              setupPrompt?.hasAccount
-                ? "Finish setting up your account"
-                : "No account for this email"
-            }
-            description={setupPrompt?.hasAccount ? (
-              <>
-                <strong>{setupPrompt?.email}</strong> has an account without a
-                password yet. We&apos;ll email you a link to set one.
-              </>
-            ) : (
-              <>
-                There&apos;s no account for <strong>{setupPrompt?.email}</strong>.
-                We&apos;ll email you a link to set your password; then you can
-                create your chat profile.
-              </>
-            )}
-          />
-
-          <Box mt="5" className="text-left">
-            <SettingsGroup>
-              <SettingsItem
-                icon={<Send size={16} />}
-                label={setupPrompt?.hasAccount ? "Send setup link" : "Create account"}
-                chevron={false}
-                loading={busy === "setup"}
-                onClick={() => void sendSetupLink()}
-              />
-            </SettingsGroup>
-          </Box>
-        </AlertDialog.Content>
-      </AlertDialog.Root>
+        <ModalActions
+          info={setupPrompt?.hasAccount
+              ? [
+                  <>
+                    <strong>{setupPrompt?.email}</strong> has an account
+                    without a password yet.
+                  </>,
+                  "We'll email you a link to set one.",
+                ]
+              : [
+                  <>
+                    There&apos;s no account for{" "}
+                    <strong>{setupPrompt?.email}</strong>.
+                  </>,
+                  "We'll email you a link to set your password.",
+                  "Then you can create your chat profile.",
+                ]}
+          actions={[
+            {
+              label: setupPrompt?.hasAccount ? "Send setup link" : "Create account",
+              icon: <Send size={16} />,
+              loading: busy === "setup",
+              onClick: () => void sendSetupLink(),
+            },
+          ]}
+        />
+      </AppModal>
     </FormProvider>
   );
 };

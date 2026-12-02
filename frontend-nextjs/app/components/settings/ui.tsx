@@ -9,11 +9,11 @@ import {
   Flex,
   Heading,
   IconButton,
+  Popover,
   Spinner,
   Text,
 } from "@radix-ui/themes";
 
-import { toast } from "sonner";
 
 import {
   AlertCircle,
@@ -25,15 +25,11 @@ import {
   Eye,
   EyeOff,
   Lock,
-  LucideIcon,
-  Pencil,
-  ShieldCheck,
 } from "lucide-react";
 
 import { getErrorMessage } from "@/app/lib/apiError";
 
-import { DialogHeader, DialogTone } from "../shared/DialogParts";
-import { ChangeItem, ChangeList } from "../shared/useConfirm";
+import { ChangeItem } from "../shared/useConfirm";
 
 /**
  * One settings block: title, optional description,
@@ -108,16 +104,88 @@ export const SettingRow = ({
   </Flex>
 );
 
-/** Red line under a field: icon + message. */
-export const FieldError = ({ message }: { message?: string | null }) =>
+/**
+ * A message ("Wrong password", "Code sent…") as a Settings
+ * card with one row: round red / green icon, then the text,
+ * which wraps.
+ */
+export const SettingsNotice = ({
+  type,
+  children,
+  value,
+  className = "",
+}: {
+  type: "error" | "success";
+  children: React.ReactNode;
+  /** Right side of the row, e.g. the email a code went to. */
+  value?: React.ReactNode;
+  className?: string;
+}) => (
+  <div
+    role={type === "error" ? "alert" : "status"}
+    className={`settings-group text-left ${className}`}
+  >
+    <div className="flex items-start gap-2.5 px-3.5 py-2.5">
+      <span
+        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full [&>svg]:h-[13px] [&>svg]:w-[13px] ${
+          type === "error"
+            ? "bg-[var(--red-a3)] text-[var(--red-11)]"
+            : "bg-[var(--green-a3)] text-[var(--green-11)]"
+        }`}
+      >
+        {type === "error" ? <AlertCircle /> : <Check />}
+      </span>
+      <span
+        className={`min-w-0 flex-1 pt-0.5 text-sm leading-snug text-pretty ${
+          type === "error" ? "text-[var(--red-11)]" : "text-[var(--green-11)]"
+        }`}
+      >
+        {children}
+      </span>
+      {value && (
+        <span className="max-w-[55%] truncate pt-0.5 text-right text-sm text-[var(--gray-11)]">
+          {value}
+        </span>
+      )}
+    </div>
+  </div>
+);
+
+/**
+ * A field's own message under its card, as plain text:
+ * red for "Enter a valid email address.", green for
+ * "@name is available.". General errors ("Wrong
+ * password", "Couldn't save") use SettingsNotice at the
+ * top of the dialog instead.
+ */
+export const FieldMessage = ({
+  message,
+  type = "error",
+  className = "mt-1.5",
+}: {
+  message?: string | null;
+  type?: "error" | "success";
+  className?: string;
+}) =>
   message ? (
-    <Flex align="center" gap="1" mt="1" className="px-3 text-red-500">
-      <AlertCircle size={16} className="shrink-0" />
-      <Text size="2" color="red">
-        {message}
-      </Text>
-    </Flex>
+    <p
+      role={type === "error" ? "alert" : "status"}
+      className={`px-3.5 text-xs leading-snug ${
+        type === "error" ? "text-[var(--red-11)]" : "text-[var(--green-11)]"
+      } ${className}`}
+    >
+      {message}
+    </p>
   ) : null;
+
+/** A field's error under its card, as plain red text. */
+export const FieldError = ({
+  message,
+  className,
+}: {
+  message?: string | null;
+  className?: string;
+}) => <FieldMessage message={message} className={className} />;
 
 export const Muted = ({ children }: { children: React.ReactNode }) => (
   <Text size="2" color="gray">
@@ -394,10 +462,13 @@ export const useReviewFlow = (
 ) => {
   const [step, setStep] = useState<ReviewStep | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The server's answer when saving failed, shown at the dialog's top. */
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setStep(null);
     setBusy(false);
+    setError(null);
   }, [resetKey]);
 
   /** Nothing changed: onNothing (e.g. close). */
@@ -408,12 +479,16 @@ export const useReviewFlow = (
         return;
       }
 
+      setError(null);
       setStep(next);
     },
     [],
   );
 
-  const back = useCallback(() => setStep(null), []);
+  const back = useCallback(() => {
+    setError(null);
+    setStep(null);
+  }, []);
 
   const confirm = useCallback(async () => {
     if (!step) return;
@@ -424,122 +499,93 @@ export const useReviewFlow = (
 
     try {
       setBusy(true);
+      setError(null);
       await step.run(verificationToken);
-    } catch (error) {
-      toast.error(getErrorMessage(error, step.failure));
+    } catch (err) {
+      setError(getErrorMessage(err, step.failure));
     } finally {
       setBusy(false);
     }
   }, [step, verify]);
 
-  return { step, busy, review, back, confirm };
+  return { step, busy, error, review, back, confirm };
 };
 
 export type ReviewFlow = ReturnType<typeof useReviewFlow>;
 
+
+/* ------------------------------------------------------------
+   ROW MENU: a pop-over of Settings cards ("…" menus)
+------------------------------------------------------------ */
+
+export interface RowMenuItem {
+  icon: React.ReactNode;
+  label: string;
+  onSelect: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+  /** Leave the item out (e.g. not allowed for this person). */
+  hidden?: boolean;
+}
+
 /**
- * Edit dialog over the list, styled like the password
- * modal: icon badge, title, description, then the
- * fields and a full-width Next. With a review flow,
- * Next shows what changes (back arrow returns to the
- * fields), then Next verifies and saves.
- * A click outside doesn't close it, so typed
- * changes aren't lost by accident.
+ * A "…" menu in the Settings look: each section is a card
+ * of rows with round icons; danger items are red. Picking
+ * an item closes the menu first, so a dialog it opens gets
+ * focus.
  */
-export const SettingsDialog = ({
-  title,
-  description,
-  icon = Pencil,
-  tone = "accent",
-  flow,
-  onBack,
-  onClose,
-  children,
+export const RowMenu = ({
+  trigger,
+  sections,
+  align = "end",
+  width = 260,
 }: {
-  title: string;
-  description?: React.ReactNode;
-  icon?: LucideIcon;
-  tone?: DialogTone;
-  flow?: ReviewFlow;
-  /** Shows a back arrow (top-left) for a step inside the dialog. */
-  onBack?: () => void;
-  onClose: () => void;
-  children: React.ReactNode;
+  /** The button that opens the menu. */
+  trigger: React.ReactNode;
+  /** Sections become separate cards; empty ones are skipped. */
+  sections: RowMenuItem[][];
+  align?: "start" | "center" | "end";
+  width?: number;
 }) => {
-  const reviewing = Boolean(flow?.step);
-  const back = reviewing ? flow?.back : onBack;
+  const [open, setOpen] = useState(false);
+  const shown = sections
+    .map((items) => items.filter((item) => !item.hidden))
+    .filter((items) => items.length > 0);
 
   return (
-    <Dialog.Root
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <Dialog.Content
-        maxWidth="448px"
-        className="overflow-hidden"
-        onInteractOutside={(event) => event.preventDefault()}
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger>{trigger}</Popover.Trigger>
+      <Popover.Content
+        align={align}
+        sideOffset={6}
+        className="row-menu"
+        style={{ width, padding: 8 }}
+        // Portal clicks bubble to React parents (e.g. a
+        // selectable row); keep them inside the menu.
+        onClick={(event) => event.stopPropagation()}
       >
-        {back && (
-          <IconButton
-            type="button"
-            variant="ghost"
-            color="gray"
-            size="1"
-            aria-label="Back"
-            className="dialog-close m-0"
-            style={{ left: "1rem", right: "auto" }}
-            disabled={flow?.busy}
-            onClick={back}
-          >
-            <ArrowLeft size={16} />
-          </IconButton>
-        )}
-
-        <Flex direction="column" align="center" className="pt-2 text-center">
-          <DialogHeader
-            kind="dialog"
-            icon={icon}
-            tone={tone}
-            title={title}
-            description={
-              reviewing
-                ? "Check what's changing. Next, you'll verify it's you."
-                : description
-            }
-          />
-
-          {/* Fields stay mounted while reviewing, so Back keeps the draft. */}
-          <Flex
-            direction="column"
-            gap="3"
-            width="100%"
-            mt="5"
-            className={`text-left ${reviewing ? "hidden" : ""}`}
-          >
-            {children}
-          </Flex>
-
-          {reviewing && flow?.step && (
-            <Flex direction="column" gap="3" width="100%" mt="5" className="text-left">
-              <ChangeList
-                changes={flow.step.changes}
-                action={
-                  <SettingsItem
-                    icon={<ShieldCheck size={16} />}
-                    label="Next: verify it's you"
-                    chevron={false}
-                    loading={flow.busy}
-                    onClick={() => void flow.confirm()}
-                  />
-                }
-              />
-            </Flex>
-          )}
+        <Flex direction="column" gap="2">
+          {shown.map((items, index) => (
+            <SettingsGroup key={index}>
+              {items.map((item) => (
+                <SettingsItem
+                  key={item.label}
+                  icon={item.icon}
+                  label={item.label}
+                  danger={item.danger}
+                  disabled={item.disabled}
+                  chevron={false}
+                  onClick={() => {
+                    setOpen(false);
+                    setTimeout(item.onSelect, 0);
+                  }}
+                />
+              ))}
+            </SettingsGroup>
+          ))}
         </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+      </Popover.Content>
+    </Popover.Root>
   );
 };
 

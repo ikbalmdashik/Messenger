@@ -3,7 +3,6 @@
 import React, { useEffect, useRef, useState } from "react";
 
 import axios from "axios";
-import { toast } from "sonner";
 
 import { Button, Text } from "@radix-ui/themes";
 import {
@@ -36,12 +35,13 @@ import { changed, ChangeItem } from "../shared/useConfirm";
 
 import {
   FieldError,
-  SettingsDialog,
   SettingsGroup,
   SettingsInputItem,
   SettingsItem,
+  FieldMessage,
   useReviewFlow,
 } from "./ui";
+import { AppModal } from "../shared/AppModal";
 import {
   AddressEditor,
   EducationEntryEditor,
@@ -129,6 +129,8 @@ const CreateProfileDialog = ({
   const [username, setUsername] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
+  /** The server's answer when creating failed, shown at the top. */
+  const [createError, setCreateError] = useState<string | null>(null);
   const [createdName, setCreatedName] = useState("");
   /** Stop suggesting once the user typed a username. */
   const usernameTouchedRef = useRef(false);
@@ -181,6 +183,7 @@ const CreateProfileDialog = ({
 
     try {
       setSaving(true);
+      setCreateError(null);
 
       await axios.post(
         API_ENDPOINTS.CreateProfile,
@@ -207,7 +210,7 @@ const CreateProfileDialog = ({
       setCreated(fresh);
       setStep("more");
     } catch (error) {
-      toast.error(getErrorMessage(error, "Couldn't create the chat profile."));
+      setCreateError(getErrorMessage(error, "Couldn't create the chat profile."));
     } finally {
       setSaving(false);
     }
@@ -345,7 +348,7 @@ const CreateProfileDialog = ({
       })();
 
       return (
-        <SettingsDialog
+        <AppModal
           icon={opened.icon}
           title={opened.label}
           description={`For ${createdName}. Shown on the profile; who sees it is set in Privacy.`}
@@ -354,12 +357,12 @@ const CreateProfileDialog = ({
           onClose={skip}
         >
           {editor}
-        </SettingsDialog>
+        </AppModal>
       );
     }
 
     return (
-      <SettingsDialog
+      <AppModal
         icon={PartyPopper}
         tone="success"
         title={`${createdName} is ready`}
@@ -403,13 +406,14 @@ const CreateProfileDialog = ({
             onClick={skip}
           />
         </SettingsGroup>
-      </SettingsDialog>
+      </AppModal>
     );
   }
 
   return (
-    <SettingsDialog
+    <AppModal
       icon={UserRoundPlus}
+      error={createError}
       title={firstProfile ? "Create your chat profile" : "Create chat profile"}
       description={
         firstProfile
@@ -467,20 +471,19 @@ const CreateProfileDialog = ({
           )}
         </SettingsGroup>
 
-        <div className="mt-1 flex flex-col gap-1">
-          <FieldError message={submitted ? nameError : null} />
+        {/* Field messages: plain text under the card. */}
+        <div className="mt-1.5 flex flex-col gap-1 empty:hidden">
+          <FieldError className="" message={submitted ? nameError : null} />
           {usernameMessage && usernameStatus === "invalid" ? (
-            <FieldError message={usernameMessage} />
+            <FieldError className="" message={usernameMessage} />
           ) : usernameMessage ? (
-            <Text size="1" color="green" className="px-3">
-              {usernameMessage}
-            </Text>
+            <FieldMessage className="" type="success" message={usernameMessage} />
           ) : (
-            <FieldError message={submitted ? usernameError : null} />
+            <FieldError className="" message={submitted ? usernameError : null} />
           )}
         </div>
       </form>
-    </SettingsDialog>
+    </AppModal>
   );
 };
 

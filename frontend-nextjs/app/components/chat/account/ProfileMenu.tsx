@@ -3,14 +3,13 @@
 import React, { useCallback, useEffect, useState } from "react";
 
 import axios from "axios";
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
 import {
   Avatar,
   Badge,
-  Box,
-  DropdownMenu,
+  Popover,
   Flex,
   IconButton,
   Text,
@@ -18,7 +17,6 @@ import {
 
 import {
   ArrowLeftRight,
-  ExternalLink,
   LogOut,
   Settings,
   UserPlus,
@@ -36,10 +34,10 @@ import { broadcastAuth, logoutAndRedirect } from "@/app/lib/session";
 import useConfirm from "@/app/components/shared/useConfirm";
 import useSessionEvents from "@/app/lib/useSessionEvents";
 import {
-  SettingsDialog,
   SettingsGroup,
   SettingsItem,
 } from "@/app/components/settings/ui";
+import { AppModal } from "@/app/components/shared/AppModal";
 import CreateProfileDialog from "@/app/components/settings/CreateProfileDialog";
 import ClaimProfileDialog from "@/app/components/settings/ClaimProfileDialog";
 import useVerification from "@/app/components/settings/useVerification";
@@ -60,6 +58,16 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNewGroup }) => {
   const [profiles, setProfiles] = useState<ChatProfileSummary[]>([]);
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
   const [switchOpen, setSwitchOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const router = useRouter();
+
+  /** Close the menu, then act (so a dialog it opens gets focus). */
+  const choose = (action: () => void) => {
+    setMenuOpen(false);
+    setTimeout(action, 0);
+  };
+  /** Shown at the top of the Switch profile modal. */
+  const [switchError, setSwitchError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [claimOpen, setClaimOpen] = useState(false);
   /** Sign-in email, for the password check before creating. */
@@ -107,6 +115,7 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNewGroup }) => {
   const switchTo = async (profile: ChatProfileSummary) => {
     try {
       setBusyUserId(profile.userId);
+      setSwitchError(null);
 
       await axios.post(
         API_ENDPOINTS.SwitchProfile,
@@ -118,7 +127,7 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNewGroup }) => {
       // Full load: chat sockets connect as this profile.
       window.location.assign(Routes.Chat);
     } catch (error) {
-      toast.error(getErrorMessage(error, "Couldn't switch profile."));
+      setSwitchError(getErrorMessage(error, "Couldn't switch profile."));
       setBusyUserId(null);
       void load();
     }
@@ -148,17 +157,14 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNewGroup }) => {
 
   return (
     <>
-    <DropdownMenu.Root
-      // Non-modal, so the confirm dialog opened from
-      // a menu item doesn't fight the menu for focus.
-      modal={false}
+    <Popover.Root
+      open={menuOpen}
       onOpenChange={(open) => {
-        if (open) {
-          void load();
-        }
+        setMenuOpen(open);
+        if (open) void load();
       }}
     >
-      <DropdownMenu.Trigger>
+      <Popover.Trigger>
         <IconButton
           variant="ghost"
           radius="full"
@@ -174,86 +180,90 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNewGroup }) => {
             fallback={initialsOf(active?.fullName)}
           />
         </IconButton>
-      </DropdownMenu.Trigger>
+      </Popover.Trigger>
 
-      <DropdownMenu.Content align="end" style={{ minWidth: 270 }}>
-        {/* WHO AM I */}
+      {/* Same look as Settings: grouped cards of rows. */}
+      <Popover.Content
+        align="end"
+        sideOffset={6}
+        className="profile-menu"
+        style={{ width: 340, maxWidth: "calc(100vw - 24px)", padding: 8 }}
+      >
+        <Flex direction="column" gap="3" className="pt-1">
+          {/* WHO AM I */}
+          {active && (
+            <SettingsGroup title="Profile">
+              <SettingsItem
+                icon={
+                  <Avatar
+                    size="2"
+                    radius="full"
+                    color="sky"
+                    variant="soft"
+                    fallback={initialsOf(active.fullName)}
+                  />
+                }
+                iconSize="md"
+                label={active.fullName}
+                // Username on the right; tap the row for the profile.
+                value={`@${active.publicId}`}
+                onClick={() =>
+                  choose(() =>
+                    router.push(`/${encodeURIComponent(active.publicId)}`),
+                  )
+                }
+              />
+            </SettingsGroup>
+          )}
 
-        {active && (
-          <Flex align="center" gap="3" px="2" py="2">
-            <Avatar
-              size="3"
-              radius="full"
-              color="sky"
-              variant="soft"
-              fallback={initialsOf(active.fullName)}
+          <SettingsGroup title="General">
+            <SettingsItem
+              icon={<Settings size={16} />}
+              label="Settings"
+              onClick={() => choose(() => router.push(Routes.Settings))}
             />
-            <Box className="min-w-0">
-              <Text size="2" weight="bold" className="block truncate">
-                {active.fullName}
-              </Text>
-              <Text size="1" color="gray" className="block truncate">
-                @{active.publicId}
-              </Text>
-            </Box>
-          </Flex>
-        )}
+            <SettingsItem
+              icon={<Users size={16} />}
+              label="New group"
+              onClick={() => choose(onNewGroup)}
+            />
+          </SettingsGroup>
 
-        <DropdownMenu.Separator />
+          <SettingsGroup title="Chat profiles">
+            <SettingsItem
+              icon={<ArrowLeftRight size={16} />}
+              label="Switch profile"
+              onClick={() =>
+                choose(() => {
+                  void load();
+                  loadAccountEmail();
+                  setSwitchError(null);
+                  setSwitchOpen(true);
+                })
+              }
+            />
+          </SettingsGroup>
 
-        {active && (
-          <DropdownMenu.Item asChild>
-            <Link href={`/${encodeURIComponent(active.publicId)}`}>
-              <ExternalLink size={15} />
-              View my profile
-            </Link>
-          </DropdownMenu.Item>
-        )}
-
-        <DropdownMenu.Item asChild>
-          <Link href={Routes.Settings}>
-            <Settings size={15} />
-            Settings
-          </Link>
-        </DropdownMenu.Item>
-
-        <DropdownMenu.Item onSelect={onNewGroup}>
-          <Users size={15} />
-          New group
-        </DropdownMenu.Item>
-
-        <DropdownMenu.Separator />
-
-        <DropdownMenu.Item
-          // After the menu closes, so the dialog gets focus.
-          onSelect={() => {
-            void load();
-            loadAccountEmail();
-            setTimeout(() => setSwitchOpen(true), 0);
-          }}
-        >
-          <ArrowLeftRight size={15} />
-          Switch profile
-        </DropdownMenu.Item>
-
-        <DropdownMenu.Separator />
-
-        <DropdownMenu.Item
-          color="red"
-          onSelect={() => void logout()}
-        >
-          <LogOut size={15} />
-          Log out
-        </DropdownMenu.Item>
-      </DropdownMenu.Content>
-    </DropdownMenu.Root>
+          <SettingsGroup title="Session">
+            <SettingsItem
+              icon={<LogOut size={16} />}
+              label="Log out"
+              danger
+              chevron={false}
+              onClick={() => choose(() => void logout())}
+            />
+          </SettingsGroup>
+        </Flex>
+      </Popover.Content>
+    </Popover.Root>
 
     {confirmDialog}
 
     {switchOpen && (
-      <SettingsDialog
+      <AppModal
         icon={ArrowLeftRight}
         title="Switch profile"
+        error={switchError}
         description="Chat profiles of this account. Pick one to use it here."
         onClose={() => setSwitchOpen(false)}
       >
@@ -320,7 +330,7 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNewGroup }) => {
             onClick={() => setClaimOpen(true)}
           />
         </SettingsGroup>
-      </SettingsDialog>
+      </AppModal>
     )}
 
     {createOpen && (

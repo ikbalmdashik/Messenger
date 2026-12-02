@@ -5,22 +5,16 @@ import React, { useState } from "react";
 import axios from "axios";
 import { toast } from "sonner";
 
-import {
-  Button,
-  Dialog,
-  Flex,
-  Text,
-  TextField,
-} from "@radix-ui/themes";
 
 import API_ENDPOINTS, {
   GroupDetails,
 } from "@/app/routes/api";
 
 import { getErrorMessage } from "@/app/lib/apiError";
-import { Users } from "lucide-react";
+import { UserPlus, Users } from "lucide-react";
 
-import { DialogActions, DialogHeader } from "../../shared/DialogParts";
+import { AppModal, ModalActions } from "../../shared/AppModal";
+import { SettingsGroup, SettingsInputItem } from "../../settings/ui";
 
 import UserPicker, {
   PickedUser,
@@ -43,25 +37,29 @@ const CreateGroupDialog: React.FC<
   const [name, setName] = useState("");
   const [members, setMembers] = useState<PickedUser[]>([]);
   const [saving, setSaving] = useState(false);
+  /** Shown at the top of the modal. */
+  const [error, setError] = useState<string | null>(null);
 
   const reset = () => {
     setName("");
     setMembers([]);
+    setError(null);
   };
 
   const handleCreate = async () => {
     if (!name.trim()) {
-      toast.error("Give the group a name.");
+      setError("Give the group a name.");
       return;
     }
 
     if (members.length === 0) {
-      toast.error("Add at least one person.");
+      setError("Add at least one person.");
       return;
     }
 
     try {
       setSaving(true);
+      setError(null);
 
       const response = await axios.post<GroupDetails>(
         API_ENDPOINTS.CreateGroup,
@@ -79,73 +77,63 @@ const CreateGroupDialog: React.FC<
 
       onCreated(response.data);
     } catch (error) {
-      toast.error(
-        getErrorMessage(error, "Couldn't create the group."),
-      );
+      setError(getErrorMessage(error, "Couldn't create the group."));
     } finally {
       setSaving(false);
     }
   };
 
+  // Built on the app's one modal: change AppModal, change all.
   return (
-    <Dialog.Root
+    <AppModal
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-
-        if (!next) {
-          reset();
-        }
+        if (!next) reset();
       }}
+      closeDisabled={saving}
+      icon={Users}
+      title="New group"
+      notice={error ? { type: "error", message: error } : null}
     >
-      <Dialog.Content maxWidth="440px">
-        <DialogHeader
-          kind="dialog"
-          icon={Users}
-          title="New group"
-          description="You'll be the group admin and can decide who may add people, change the group info or send messages."
+      <SettingsGroup title="Group">
+        <SettingsInputItem
+          icon={<Users size={16} />}
+          autoFocus
+          value={name}
+          maxLength={100}
+          placeholder="Group name, e.g. Weekend trip"
+          aria-label="Group name"
+          onChange={(event) => setName(event.target.value)}
         />
+      </SettingsGroup>
 
-        <Flex direction="column" gap="3" mt="5">
-          <label className="flex flex-col gap-1">
-            <Text size="2" weight="medium" className="px-3">
-              Group name
-            </Text>
+      <SettingsGroup title={`Members (${members.length})`}>
+        <div className="p-3">
+          <UserPicker
+            selected={members}
+            onChange={setMembers}
+            excludeUserIds={[currentUserId]}
+          />
+        </div>
+      </SettingsGroup>
 
-            <TextField.Root
-              size="3"
-              autoFocus
-              value={name}
-              maxLength={100}
-              placeholder="e.g. Weekend trip"
-              onChange={(event) => setName(event.target.value)}
-            />
-          </label>
-
-          <Flex direction="column" gap="1">
-            <Text size="2" weight="medium" className="px-3">
-              Members ({members.length})
-            </Text>
-
-            <UserPicker
-              selected={members}
-              onChange={setMembers}
-              excludeUserIds={[currentUserId]}
-            />
-          </Flex>
-        </Flex>
-
-        <DialogActions>
-          <Button
-            onClick={handleCreate}
-            loading={saving}
-            disabled={!name.trim() || members.length === 0}
-          >
-            Create group
-          </Button>
-        </DialogActions>
-      </Dialog.Content>
-    </Dialog.Root>
+      <ModalActions
+        info={[
+          "You'll be the group admin.",
+          "You decide who may add people, change the group info or send messages.",
+        ]}
+        actions={[
+          {
+            label: "Create group",
+            icon: <UserPlus size={16} />,
+            loading: saving,
+            disabled: !name.trim() || members.length === 0,
+            onClick: () => void handleCreate(),
+          },
+        ]}
+      />
+    </AppModal>
   );
 };
 

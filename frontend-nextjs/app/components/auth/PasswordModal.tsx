@@ -5,7 +5,6 @@ import { Controller, useFormContext } from "react-hook-form";
 import { motion, AnimatePresence } from "framer-motion";
 import {
     Lock,
-    AlertCircle,
     ShieldCheck,
     Send,
     CheckCircle2,
@@ -18,15 +17,10 @@ import {
     RotateCcw,
     type LucideIcon,
 } from "lucide-react";
-import { DialogHeader, DialogTone } from "../shared/DialogParts";
+import { DialogTone } from "../shared/DialogParts";
+import { AppModal } from "../shared/AppModal";
 import axios from "axios";
 
-import {
-    Flex,
-    Text,
-    Box,
-    AlertDialog,
-} from "@radix-ui/themes";
 
 import API_ENDPOINTS from "@/app/routes/api";
 import {
@@ -128,6 +122,8 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
     const [sentContactValue, setSentContactValue] = useState<string>("");
 
     const [successMessage, setSuccessMessage] = useState<string | null>(null);
+    /** Shown on the right of the success notice (where the code went). */
+    const [successValue, setSuccessValue] = useState<string | null>(null);
     const [apiError, setApiError] = useState<string | null>(null);
 
     const tokenRef = React.useRef<string | null>(null);
@@ -294,7 +290,8 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
 
             setSentContactValue(contact.value);
             resetField("otpCode");
-            setSuccessMessage(`OTP sent successfully to ${contact.value}.`);
+            setSuccessMessage("Code sent to");
+            setSuccessValue(contact.value);
             setViewMode("ENTER_OTP");
         } catch (error) {
             console.log("Failed to send OTP:", error);
@@ -337,6 +334,7 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
 
             setViewMode("OTP_SUCCESS");
             setSuccessMessage("Verification successful!");
+            setSuccessValue(null);
         } catch (error) {
             console.log("OTP verification failed:", error);
             setApiError(getAxiosErrorMessage(error));
@@ -377,6 +375,7 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
             }
 
             setSuccessMessage("Password updated successfully!");
+                setSuccessValue(null);
             setViewMode("PASSWORD_UPDATED");
         } catch (error) {
             console.log("Password update failed:", error);
@@ -590,8 +589,15 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
         </div>
     );
 
+    /** The account as the first row of a step's card. */
+    const shownEmail = sentContactValue || subtitleAccount;
+    const accountRow = shownEmail ? (
+        <SettingsItem icon={<Mail size={16} />} label={shownEmail} />
+    ) : null;
+
     const renderOtpSuccessView = () => (
-        <SettingsGroup>
+        <SettingsGroup title="Your account">
+            {accountRow}
             <SettingsItem
                 icon={<KeyRound size={16} />}
                 label="Update password"
@@ -622,6 +628,7 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
                 }}
             >
                 <SettingsGroup title="New password">
+                    {accountRow}
                     <SettingsPasswordItem
                         id="newPassword"
                         autoFocus
@@ -680,7 +687,8 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
     );
 
     const renderPasswordUpdatedView = () => (
-        <SettingsGroup>
+        <SettingsGroup title="Your account">
+            {accountRow}
             <SettingsItem
                 icon={<ArrowRight size={16} />}
                 label="Continue"
@@ -694,93 +702,40 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
        MAIN RENDER
     ===================================================== */
 
+    // Built on the app's one modal: change AppModal, change all.
     return (
-        <AlertDialog.Root open={isOpen} onOpenChange={onOpenChange}>
-            <AlertDialog.Content maxWidth="448px" className="overflow-hidden">
-                {/* HEADER */}
-                <Flex direction="column" align="center" className="text-center pt-2">
-                    <DialogHeader
-                        icon={VIEW_ICONS[viewMode]?.[0] ?? Lock}
-                        tone={VIEW_ICONS[viewMode]?.[1] ?? "accent"}
-                        title={VIEW_TITLES[viewMode] || title}
-                        description={
-                            // The password and code steps show it as a row.
-                            subtitleAccount &&
-                            viewMode !== "PASSWORD" &&
-                            viewMode !== "ENTER_OTP" ? (
-                                <>
-                                    Account: <strong>{subtitleAccount}</strong>
-                                </>
-                            ) : undefined
-                        }
-                    />
-
-                    {/* SUCCESS NOTIFICATION */}
-                    <AnimatePresence>
-                        {successMessage && (
-                            <motion.div
-                                initial={{ opacity: 0, y: -10 }}
-                                animate={{ opacity: 1, y: 0 }}
-                                exit={{ opacity: 0, y: -10 }}
-                                transition={{ duration: 0.2 }}
-                                className="w-full my-2"
-                            >
-                                <Box className="bg-emerald-100 dark:bg-emerald-950/80 border border-emerald-300 dark:border-emerald-700 rounded p-3 text-left">
-                                    <Flex align="center" gap="2">
-                                        <CheckCircle2 className="w-5 h-5 text-emerald-600 flex-shrink-0" />
-                                        <Text size="2" weight="medium" className="text-emerald-900 dark:text-emerald-100">
-                                            {successMessage}
-                                        </Text>
-                                    </Flex>
-                                </Box>
-                            </motion.div>
-                        )}
-                    </AnimatePresence>
-
-                    {/* ERROR NOTIFICATION */}
-                    <AnimatePresence>
-                        {apiError && (
-                            <motion.div
-                                initial={{ opacity: 0, y: -10 }}
-                                animate={{ opacity: 1, y: 0 }}
-                                exit={{ opacity: 0, y: -10 }}
-                                transition={{ duration: 0.2 }}
-                                className="w-full my-2"
-                            >
-                                <Box className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded p-3 text-left">
-                                    <Flex align="center" gap="2">
-                                        <AlertCircle className="w-5 h-5 text-red-500 flex-shrink-0" />
-                                        <Text size="2" color="red">
-                                            {apiError}
-                                        </Text>
-                                    </Flex>
-                                </Box>
-                            </motion.div>
-                        )}
-                    </AnimatePresence>
-
-                    {/* DYNAMIC VIEW CONTAINER */}
-                    <Box width="100%" mt="5" className="text-left">
-                        <AnimatePresence mode="wait">
-                            <motion.div
-                                key={viewMode}
-                                initial={{ opacity: 0, x: 20 }}
-                                animate={{ opacity: 1, x: 0 }}
-                                exit={{ opacity: 0, x: -20 }}
-                                transition={{ duration: 0.2 }}
-                            >
-                                {viewMode === "PASSWORD" && renderPasswordView()}
-                                {viewMode === "SELECT_CONTACT" && renderSelectContactView()}
-                                {viewMode === "ENTER_OTP" && renderEnterOtpView()}
-                                {viewMode === "OTP_SUCCESS" && renderOtpSuccessView()}
-                                {viewMode === "SET_PASSWORD" && renderSetPasswordView()}
-                                {viewMode === "PASSWORD_UPDATED" && renderPasswordUpdatedView()}
-                            </motion.div>
-                        </AnimatePresence>
-                    </Box>
-                </Flex>
-            </AlertDialog.Content>
-        </AlertDialog.Root>
+        <AppModal
+            open={isOpen}
+            onOpenChange={onOpenChange}
+            icon={VIEW_ICONS[viewMode]?.[0] ?? Lock}
+            tone={VIEW_ICONS[viewMode]?.[1] ?? "accent"}
+            title={VIEW_TITLES[viewMode] || title}
+            notice={
+                apiError
+                    ? { type: "error", message: apiError }
+                    : successMessage
+                      ? { type: "success", message: successMessage, value: successValue }
+                      : null
+            }
+        >
+            {/* Each step slides in. */}
+            <AnimatePresence mode="wait">
+                <motion.div
+                    key={viewMode}
+                    initial={{ opacity: 0, x: 20 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: -20 }}
+                    transition={{ duration: 0.2 }}
+                >
+                    {viewMode === "PASSWORD" && renderPasswordView()}
+                    {viewMode === "SELECT_CONTACT" && renderSelectContactView()}
+                    {viewMode === "ENTER_OTP" && renderEnterOtpView()}
+                    {viewMode === "OTP_SUCCESS" && renderOtpSuccessView()}
+                    {viewMode === "SET_PASSWORD" && renderSetPasswordView()}
+                    {viewMode === "PASSWORD_UPDATED" && renderPasswordUpdatedView()}
+                </motion.div>
+            </AnimatePresence>
+        </AppModal>
     );
 };
 

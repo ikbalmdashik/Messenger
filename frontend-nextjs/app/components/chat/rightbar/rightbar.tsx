@@ -12,7 +12,6 @@ import {
   Flex,
   IconButton,
   ScrollArea,
-  Separator,
   Text,
 } from "@radix-ui/themes";
 
@@ -53,6 +52,7 @@ import {
 import SettingsLink from "@/app/lib/settingsLink";
 import { activeUntil, formatUntil } from "@/app/lib/suspension";
 import SuspendDialog from "../shared/SuspendDialog";
+import { SettingsGroup, SettingsItem } from "../../settings/ui";
 import PersonActivityPrivacy from "../shared/PersonActivityPrivacy";
 import useConfirm from "../../shared/useConfirm";
 import { HighlightAction, Section } from "../shared/PanelParts";
@@ -78,26 +78,19 @@ interface RightbarProps {
 }
 
 
-const Row = ({
-  icon,
-  children,
-}: {
-  icon: React.ReactNode;
-  children: React.ReactNode;
-}) => (
-  <Flex align="center" gap="2" className="min-w-0 py-0.5">
-    <span className="shrink-0 text-[var(--gray-10)]">{icon}</span>
-    <Box className="min-w-0 flex-1 truncate text-sm">{children}</Box>
-  </Flex>
+/** Href for a link saved without a scheme (e.g. "facebook.com/you"). */
+const toHref = (url: string) => (/^https?:\/\//i.test(url) ? url : `https://${url}`);
+
+/** Hidden by their privacy settings, as a row. */
+const PrivateNote = () => (
+  <SettingsItem icon={<Lock size={16} />} label="Private" />
 );
 
-const PrivateNote = () => (
-  <Flex align="center" gap="2">
-    <Lock size={13} color="var(--gray-10)" />
-    <Text size="1" color="gray">
-      Private
-    </Text>
-  </Flex>
+/** Nothing to show, as a muted row. */
+const NothingShared = () => (
+  <div className="px-3.5 py-2.5 text-sm text-[var(--gray-10)]">
+    Nothing shared.
+  </div>
 );
 
 const Rightbar: React.FC<RightbarProps> = ({
@@ -529,7 +522,7 @@ const Rightbar: React.FC<RightbarProps> = ({
         </Flex>
       )}
 
-      <ScrollArea type="hover" scrollbars="vertical" className="min-h-0 flex-1">
+      <ScrollArea type="hover" scrollbars="vertical" className="panel-scroll min-h-0 flex-1">
         {loading && !profile ? (
           <Box p="4">
             <Text size="2" color="gray">
@@ -601,7 +594,7 @@ const Rightbar: React.FC<RightbarProps> = ({
 
             {/* HIGHLIGHTED ACTIONS */}
 
-            <Flex gap="1">
+            <SettingsGroup>
               <HighlightAction
                 icon={<UserRound size={18} />}
                 label="Profile"
@@ -662,104 +655,91 @@ const Rightbar: React.FC<RightbarProps> = ({
               />
 
               <HighlightAction
+                icon={profile.ignoredByMe ? <Eye size={18} /> : <EyeOff size={18} />}
+                label={
+                  busy === "ignore"
+                    ? "…"
+                    : profile.ignoredByMe
+                      ? "Stop ignoring messages"
+                      : "Ignore messages"
+                }
+                disabled={busy !== null || profile.blockedByMe || profile.blockedMe}
+                onClick={() => void toggleIgnore()}
+              />
+
+              <HighlightAction
                 icon={<Trash2 size={18} />}
                 label={busy === "delete" ? "…" : "Delete chat"}
                 danger
                 disabled={busy !== null || !conversationId}
                 onClick={() => void deleteChat()}
               />
-            </Flex>
+            </SettingsGroup>
 
             {/* IGNORE MESSAGES */}
 
-            <Flex direction="column" gap="1">
-              <Button
-                variant="soft"
-                color={profile.ignoredByMe ? "gray" : "orange"}
-                disabled={busy !== null || profile.blockedByMe || profile.blockedMe}
-                loading={busy === "ignore"}
-                onClick={() => void toggleIgnore()}
-              >
-                {profile.ignoredByMe ? <Eye size={15} /> : <EyeOff size={15} />}
-                {profile.ignoredByMe ? "Stop ignoring messages" : "Ignore messages"}
-              </Button>
+            {/* Only when ignoring, so there's no empty gap. */}
+            {profile.ignoredByMe && (
+              <Text size="1" color="gray" align="center" className="-mt-2">
+                New messages from them are held back.{" "}
+                <SettingsLink
+                  tab="ignored"
+                  className="text-[var(--accent-11)] hover:underline"
+                >
+                  View ignored messages
+                </SettingsLink>
+              </Text>
+            )}
 
-              {profile.ignoredByMe && (
-                <Text size="1" color="gray" align="center">
-                  New messages from them are held back.{" "}
-                  <SettingsLink
-                    tab="ignored"
-                    className="text-[var(--accent-11)] hover:underline"
-                  >
-                    View ignored messages
-                  </SettingsLink>
-                </Text>
-              )}
-            </Flex>
-
-            <Separator size="4" />
-
-            {/* CONTACT */}
+            {/* CONTACT (rows, like Settings) */}
 
             <Section
               icon={<Phone size={15} />}
               title="Contact info"
               defaultOpen
+              flush
             >
-
               {profile.hidden.contact ? (
                 <PrivateNote />
               ) : !hasContact ? (
-                <Text size="1" color="gray">
-                  Nothing shared.
-                </Text>
+                <NothingShared />
               ) : (
-                <Flex direction="column" gap="1">
+                <>
                   {profile.email && (
-                    <Row icon={<Mail size={14} />}>
-                      <a href={`mailto:${profile.email}`} className="hover:underline">
-                        {profile.email}
-                      </a>
-                    </Row>
+                    <SettingsItem
+                      icon={<Mail size={16} />}
+                      label={profile.email}
+                      href={`mailto:${profile.email}`}
+                      chevron={false}
+                    />
                   )}
 
                   {profile.phone && (
-                    <Row icon={<Phone size={14} />}>
-                      <a href={`tel:${profile.phone}`} className="hover:underline">
-                        {profile.phone}
-                      </a>
-                    </Row>
+                    <SettingsItem
+                      icon={<Phone size={16} />}
+                      label={profile.phone}
+                      href={`tel:${profile.phone}`}
+                      chevron={false}
+                    />
                   )}
 
                   {website && (
-                    <Row icon={<Globe size={14} />}>
-                      <a
-                        href={website}
-                        target="_blank"
-                        rel="noopener noreferrer nofollow"
-                        className="text-[var(--accent-11)] hover:underline"
-                      >
-                        {prettyUrl(website)}
-                      </a>
-                    </Row>
+                    <SettingsItem
+                      icon={<Globe size={16} />}
+                      label={prettyUrl(website)}
+                      href={toHref(website)}
+                    />
                   )}
 
                   {socials.map((social) => (
-                    <Row
+                    <SettingsItem
                       key={`${social.platform}-${social.url}`}
-                      icon={<Link2 size={14} />}
-                    >
-                      <a
-                        href={social.url}
-                        target="_blank"
-                        rel="noopener noreferrer nofollow"
-                        className="text-[var(--accent-11)] hover:underline"
-                      >
-                        {social.platform}
-                      </a>
-                    </Row>
+                      icon={<Link2 size={16} />}
+                      label={social.platform}
+                      href={toHref(social.url)}
+                    />
                   ))}
-                </Flex>
+                </>
               )}
             </Section>
 
@@ -768,52 +748,41 @@ const Rightbar: React.FC<RightbarProps> = ({
             <Section
               icon={<GraduationCap size={15} />}
               title="Education"
+              flush
             >
-
               {profile.hidden.education ? (
                 <PrivateNote />
               ) : education.length === 0 ? (
-                <Text size="1" color="gray">
-                  Nothing shared.
-                </Text>
+                <NothingShared />
               ) : (
-                <Flex direction="column" gap="2">
-                  {education.map((item, index) => {
-                    const years = formatYears(
-                      item.startYear,
-                      item.endYear,
-                      item.current,
-                    );
-
-                    return (
-                      <Box key={`${item.institution}-${index}`}>
-                        <Text size="2" weight="medium" as="div">
-                          {item.institution}
-                        </Text>
-
-                        <Text size="1" color="gray" as="div">
-                          {[item.degree, item.fieldOfStudy, years]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </Text>
-                      </Box>
-                    );
-                  })}
-                </Flex>
+                education.map((item, index) => (
+                  <SettingsItem
+                    key={`${item.institution}-${index}`}
+                    icon={<GraduationCap size={16} />}
+                    label={item.institution}
+                    hint={
+                      [
+                        item.degree,
+                        item.fieldOfStudy,
+                        formatYears(item.startYear, item.endYear, item.current),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || undefined
+                    }
+                  />
+                ))
               )}
             </Section>
 
             {/* LOCATION */}
 
-            <Section icon={<MapPin size={15} />} title="Location">
+            <Section icon={<MapPin size={15} />} title="Location" flush>
               {profile.hidden.location ? (
                 <PrivateNote />
               ) : location ? (
-                <Text size="2">{location}</Text>
+                <SettingsItem icon={<MapPin size={16} />} label={location} />
               ) : (
-                <Text size="1" color="gray">
-                  Nothing shared.
-                </Text>
+                <NothingShared />
               )}
             </Section>
 
@@ -823,6 +792,7 @@ const Rightbar: React.FC<RightbarProps> = ({
               <Section
                 icon={<EyeClosed size={15} />}
                 title="My activity status for them"
+                flush
               >
                 <PersonActivityPrivacy
                   userId={profile.userId}

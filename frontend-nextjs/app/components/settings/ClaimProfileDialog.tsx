@@ -14,11 +14,11 @@ import { broadcastAuth } from "@/app/lib/session";
 
 import {
   FieldError,
-  SettingsDialog,
   SettingsGroup,
   SettingsInputItem,
   SettingsItem,
 } from "./ui";
+import { AppModal } from "../shared/AppModal";
 
 /** Where the code comes from, in the other account. */
 const HOW_TO = [
@@ -44,6 +44,8 @@ const ClaimProfileDialog = ({
   /** Errors show once Add profile is pressed. */
   const [submitted, setSubmitted] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** The server's answer (wrong, expired or used code), shown in the dialog. */
+  const [serverError, setServerError] = useState<string | null>(null);
 
   const cleaned = code.replace(/[\s-]/g, "");
   const error = !cleaned
@@ -58,6 +60,7 @@ const ClaimProfileDialog = ({
 
     try {
       setBusy(true);
+      setServerError(null);
 
       const { data } = await axios.post<{ profile: { fullName: string } }>(
         API_ENDPOINTS.ClaimTransfer,
@@ -70,16 +73,17 @@ const ClaimProfileDialog = ({
       // Full load: chat sockets connect as the added profile.
       window.location.assign(Routes.Chat);
     } catch (err) {
-      toast.error(getErrorMessage(err, "Couldn't use that code."));
+      setServerError(getErrorMessage(err, "Couldn't use that code."));
       setBusy(false);
     }
   };
 
   return (
-    <SettingsDialog
+    <AppModal
       icon={ArrowLeftRight}
       title={title}
       description="Move a chat profile, with its chats and groups, from another account into this one."
+      error={serverError}
       onClose={onClose}
     >
       <SettingsGroup title="How to get the code">
@@ -111,8 +115,12 @@ const ClaimProfileDialog = ({
             placeholder="Enter code, e.g. ABCD2345"
             aria-label="Code"
             value={code}
-            invalid={submitted && Boolean(error)}
-            onChange={(event) => setCode(event.target.value.toUpperCase())}
+            invalid={(submitted && Boolean(error)) || Boolean(serverError)}
+            onChange={(event) => {
+              setCode(event.target.value.toUpperCase());
+              // A new code: the old answer no longer applies.
+              setServerError(null);
+            }}
           />
           {/* Shown once something is typed. */}
           {cleaned && (
@@ -127,7 +135,7 @@ const ClaimProfileDialog = ({
         </SettingsGroup>
         <FieldError message={submitted ? error : null} />
       </form>
-    </SettingsDialog>
+    </AppModal>
   );
 };
 

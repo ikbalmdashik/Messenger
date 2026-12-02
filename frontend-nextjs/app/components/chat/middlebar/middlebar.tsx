@@ -52,7 +52,6 @@ import {
 } from "react-icons/ai";
 
 import {
-  AlertDialog,
   Avatar,
   Badge,
   Box,
@@ -79,7 +78,7 @@ import { toast } from "sonner";
 
 import { getErrorMessage } from "@/app/lib/apiError";
 import useConfirm from "../../shared/useConfirm";
-import { DialogActions, DialogHeader } from "../../shared/DialogParts";
+import { AppModal, ModalActions } from "../../shared/AppModal";
 import EmojiPicker from "./EmojiPicker";
 import ProfileHoverCard from "../../shared/ProfileHoverCard";
 import {
@@ -563,21 +562,20 @@ const MessageActionButton = ({
         }}
         className={`
           flex
-          h-8
-          w-8
+          h-7
+          w-7
           cursor-pointer
           items-center
           justify-center
           rounded-full
-          text-[var(--gray-a11)]
           transition-colors
-          hover:bg-[var(--gray-a4)]
-          [&>svg]:h-4
-          [&>svg]:w-4
+          [&>svg]:h-3.5
+          [&>svg]:w-3.5
           ${
+            // Same round icons as the Settings rows.
             danger
-              ? "hover:text-rose-500"
-              : "hover:text-[var(--gray-a12)]"
+              ? "bg-[var(--red-a3)] text-[var(--red-11)] hover:bg-[var(--red-a5)]"
+              : "bg-[var(--accent-a3)] text-[var(--accent-11)] hover:bg-[var(--accent-a5)]"
           }
         `}
       >
@@ -4455,19 +4453,16 @@ const Middlebar: React.FC<
                                 z-20
                                 flex
                                 items-center
-                                gap-0.5
                                 before:absolute
                                 before:inset-x-0
                                 before:-top-1.5
                                 before:h-1.5
                                 before:content-['']
+                                gap-1
                                 rounded-full
-                                border
-                                border-[var(--gray-a4)]
-                                bg-[var(--color-panel-solid)]
-                                px-1
-                                py-0.5
-                                shadow-md
+                                message-menu
+                                px-1.5
+                                py-1
                                 transition-opacity
                                 duration-150
                                 ${
@@ -4556,12 +4551,9 @@ const Middlebar: React.FC<
                                 after:-bottom-1.5
                                 after:h-1.5
                                 after:content-['']
-                                border
-                                border-[var(--gray-a4)]
-                                bg-[var(--color-panel-solid)]
+                                message-menu
                                 px-1.5
                                 py-1
-                                shadow-lg
                                 transition-opacity
                                 duration-150
                                 ${
@@ -5178,7 +5170,7 @@ const Middlebar: React.FC<
             gap="2"
             wrap="wrap"
             mb="2"
-            className="rounded bg-[var(--gray-a2)] px-3 py-2"
+            className="profile-card px-3.5 py-2.5"
           >
             <EyeOff className="h-4 w-4 shrink-0 text-[var(--gray-10)]" />
 
@@ -5200,7 +5192,7 @@ const Middlebar: React.FC<
           <Flex
             align="center"
             gap="2"
-            className="rounded bg-[var(--gray-a2)] px-3 py-2"
+            className="profile-card px-3.5 py-2.5"
           >
             <IconButton
               type="button"
@@ -5270,7 +5262,7 @@ const Middlebar: React.FC<
           <Flex
             align="center"
             justify="center"
-            className="rounded bg-[var(--gray-a2)] px-3 py-3"
+            className="profile-card px-3.5 py-3"
           >
             <Text size="2" color="gray">
               {selfDeactivated
@@ -5284,7 +5276,7 @@ const Middlebar: React.FC<
             justify="center"
             gap="3"
             wrap="wrap"
-            className="rounded bg-[var(--gray-a2)] px-3 py-3"
+            className="profile-card px-3.5 py-3"
           >
             <ShieldBan className="h-4 w-4 text-[var(--gray-10)]" />
 
@@ -5309,7 +5301,7 @@ const Middlebar: React.FC<
           <Flex
             align="center"
             justify="center"
-            className="rounded bg-[var(--gray-a2)] px-3 py-3"
+            className="profile-card px-3.5 py-3"
           >
             <Text size="2" color="gray">
               Only admins can send messages in this group.
@@ -5320,7 +5312,7 @@ const Middlebar: React.FC<
             align="center"
             justify="center"
             gap="2"
-            className="rounded bg-amber-500/10 px-3 py-3"
+            className="rounded-3xl bg-amber-500/10 px-3.5 py-3"
           >
             <TimerOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
 
@@ -5338,7 +5330,7 @@ const Middlebar: React.FC<
             align="center"
             gap="2"
             wrap="wrap"
-            className="mb-2 rounded bg-amber-500/10 px-3 py-1.5"
+            className="mb-2 rounded-3xl bg-amber-500/10 px-3.5 py-1.5"
           >
             <TimerOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
 
@@ -5425,9 +5417,9 @@ const Middlebar: React.FC<
           align="center"
           gap="2"
           className="
-            luma-field
-            luma-field-textarea
-            min-h-10
+            profile-card
+            message-composer
+            min-h-11
             py-1.5
             pl-4
             pr-1.5
@@ -5508,17 +5500,19 @@ const Middlebar: React.FC<
               transition-all
               duration-200
               ${
+                // A round accent button, like the action rows.
                 message.trim() &&
                 socketConnected
                   ? `
-                    !text-[var(--gray-a12)]
-                    hover:!bg-[var(--gray-a4)]
+                    !bg-[var(--accent-9)]
+                    !text-[var(--accent-contrast)]
+                    hover:!bg-[var(--accent-10)]
                     hover:scale-105
                     active:scale-90
                   `
                   : `
-                    !text-[var(--gray-a6)]
-                    opacity-60
+                    !bg-[var(--accent-a3)]
+                    !text-[var(--accent-a8)]
                   `
               }
             `}
@@ -5550,73 +5544,58 @@ const Middlebar: React.FC<
           DELETE CONFIRMATION (for me / for everyone)
       ==================================================== */}
 
-      <AlertDialog.Root
+      <AppModal
         open={pendingDelete !== null}
         onOpenChange={(open) => {
           if (!open) {
             setPendingDelete(null);
           }
         }}
+        icon={Trash2}
+        tone="danger"
+        title={
+          pendingDelete && pendingDelete.length > 1
+            ? `Delete ${pendingDelete.length} messages?`
+            : "Delete message?"
+        }
       >
-        <AlertDialog.Content maxWidth="420px">
-          <DialogHeader
-            icon={Trash2}
-            tone="danger"
-            title={
-              pendingDelete && pendingDelete.length > 1
-                ? `Delete ${pendingDelete.length} messages?`
-                : "Delete message?"
-            }
-            description={
-              <>
-                {canDeleteForEveryone
-                  ? "Delete for everyone removes it from the chat for all members. Delete for me only hides it from your view."
-                  : pendingDelete?.some(
-                        (chat) =>
-                          Number(chat.senderId) !==
-                          Number(senderId),
-                      )
-                    ? "This hides the selected messages from your view only. Others in the chat can still see them."
-                    : "This hides it from your view only."}{" "}
-                This can&apos;t be undone.
-              </>
-            }
-          />
-
-          <DialogActions>
-            <AlertDialog.Action>
-              <Button
-                variant={
-                  canDeleteForEveryone
-                    ? "soft"
-                    : "solid"
-                }
-                color="red"
-                onClick={() =>
-                  deleteMessages("me")
-                }
-              >
-                Delete for me
-              </Button>
-            </AlertDialog.Action>
-
-            {canDeleteForEveryone && (
-              <AlertDialog.Action>
-                <Button
-                  color="red"
-                  onClick={() =>
-                    deleteMessages(
-                      "everyone",
-                    )
-                  }
-                >
-                  Delete for everyone
-                </Button>
-              </AlertDialog.Action>
-            )}
-          </DialogActions>
-        </AlertDialog.Content>
-      </AlertDialog.Root>
+        {/* deleteMessages closes the modal itself. */}
+        <ModalActions
+          info={[
+            ...(canDeleteForEveryone
+              ? [
+                  "Delete for everyone removes it from the chat for all members.",
+                  "Delete for me only hides it from your view.",
+                ]
+              : pendingDelete?.some(
+                    (chat) =>
+                      Number(chat.senderId) !==
+                      Number(senderId),
+                  )
+                ? [
+                    "This hides the selected messages from your view only.",
+                    "Others in the chat can still see them.",
+                  ]
+                : ["This hides it from your view only."]),
+            "This can't be undone.",
+          ]}
+          actions={[
+            {
+              label: "Delete for me",
+              icon: <EyeOff size={16} />,
+              danger: true,
+              onClick: () => void deleteMessages("me"),
+            },
+            {
+              label: "Delete for everyone",
+              icon: <Trash2 size={16} />,
+              danger: true,
+              hidden: !canDeleteForEveryone,
+              onClick: () => void deleteMessages("everyone"),
+            },
+          ]}
+        />
+      </AppModal>
     </div>
   );
 };

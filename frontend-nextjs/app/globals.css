@@ -797,11 +797,13 @@
  * icon (like a phone's Settings app), not at the card edge,
  * with the same gap on the right. Rows set --divider-inset.
  */
-.settings-group > * {
+.settings-group > *,
+.settings-rows > * {
   position: relative;
 }
 
-.settings-group > * + *::before {
+.settings-group > * + *::before,
+.settings-rows > * + *::before {
   content: "";
   position: absolute;
   top: 0;
@@ -819,12 +821,8 @@
   opacity: 0;
 }
 
-/* Change list in dialogs: a Settings card on the input-field background. */
-.settings-group.change-list {
-  border-radius: var(--luma-radius-3xl);
-  background-color: var(--luma-field);
-  box-shadow: none;
-}
+/* Change lists and explanation cards in modals use the plain
+   Settings card look (same as e.g. Suspend's duration options). */
 
 /* ---------- Field look for custom inputs (= preset Input) ---------- */
 
@@ -1057,4 +1055,39 @@
   border-radius: 9999px;
   background-color: var(--accent-9);
   box-shadow: 0 0 0 3px var(--card);
+}
+
+/* Profile menu (chat sidebar): a pop-over of Settings cards. */
+:root .profile-menu.rt-PopoverContent,
+:root .row-menu.rt-PopoverContent {
+  border-radius: var(--luma-radius-4xl);
+  background-color: var(--popover);
+  box-shadow: var(--luma-hairline), var(--luma-shadow-xl);
+}
+
+/* Message toolbar and reaction bar: the Settings card look. */
+.message-menu {
+  background-color: var(--card);
+  box-shadow: var(--luma-hairline), var(--luma-shadow-md);
+}
+
+/* Message composer: a card that shows the focus ring while typing. */
+.message-composer {
+  transition: box-shadow 0.15s;
+}
+
+.message-composer:focus-within {
+  box-shadow: var(--luma-hairline), var(--luma-ring);
+}
+
+/*
+ * Side panels: Radix ScrollArea wraps content in a
+ * `display: table` box that grows with the widest line,
+ * so long text (education, links) ran past the frame.
+ * Keep it the panel's width; rows truncate or wrap.
+ */
+.panel-scroll [data-radix-scroll-area-viewport] > div {
+  display: block !important;
+  min-width: 0 !important;
+  width: 100%;
 }

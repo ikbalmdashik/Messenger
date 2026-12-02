@@ -3,18 +3,14 @@
 import React from "react";
 
 import { Box, Flex, Text } from "@radix-ui/themes";
-import {
-  AlertCircle,
-  CheckCircle2,
-  MessageCircle,
-  type LucideIcon,
-} from "lucide-react";
+import { MessageCircle, type LucideIcon } from "lucide-react";
 
 import {
   DialogIconBadge,
   DialogTone,
   inferDialogIcon,
 } from "../shared/DialogParts";
+import { SettingsNotice } from "../settings/ui";
 
 /**
  * Frame for the signed-out pages (login, set password,
@@ -74,7 +70,7 @@ const AuthShell = ({
   </Flex>
 );
 
-/** Inline success / error line inside an auth card. */
+/** Success / error message inside an auth card (Settings look). */
 export const AuthNotice = ({
   type,
   children,
@@ -82,23 +78,9 @@ export const AuthNotice = ({
   type: "success" | "error";
   children: React.ReactNode;
 }) => (
-  <Box
-    mb="4"
-    className={`rounded-2xl border p-3 ${
-      type === "success"
-        ? "border-green-200 bg-green-50 text-green-700 dark:border-green-900 dark:bg-green-950/30 dark:text-green-400"
-        : "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-400"
-    }`}
-  >
-    <Flex align="start" gap="2">
-      {type === "success" ? (
-        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-      ) : (
-        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-      )}
-      <Text size="2">{children}</Text>
-    </Flex>
-  </Box>
+  <SettingsNotice type={type} className="mb-4">
+    {children}
+  </SettingsNotice>
 );
 
 export default AuthShell;

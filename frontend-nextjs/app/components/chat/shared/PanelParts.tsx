@@ -2,11 +2,13 @@
 
 import React, { useState } from "react";
 
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 import { Box, Flex, Text } from "@radix-ui/themes";
 
 import { ChevronDown } from "lucide-react";
+
+import { SettingsItem } from "../../settings/ui";
 
 /*
  * Building blocks shared by the chat's right-hand
@@ -23,10 +25,13 @@ export const Section = ({
   open: controlledOpen,
   onOpenChange,
   action,
+  flush = false,
   children,
 }: {
   icon: React.ReactNode;
   title: React.ReactNode;
+  /** Children are Settings rows: no padding, row dividers. */
+  flush?: boolean;
   defaultOpen?: boolean;
   /** Optional controlled state. */
   open?: boolean;
@@ -46,36 +51,50 @@ export const Section = ({
   };
 
   return (
-    <Box className="rounded-lg border border-[var(--gray-a4)]">
+    // A Settings card: header row, then the content under a divider.
+    <div className="settings-group">
       <Flex align="center" pr={action && open ? "2" : "0"}>
-      <button
-        type="button"
-        onClick={() => setOpen((current) => !current)}
-        aria-expanded={open}
-        className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-[var(--gray-a3)]"
-      >
-        <span className="text-[var(--gray-11)]">{icon}</span>
-        <Text size="2" weight="bold" className="flex-1">
-          {title}
-        </Text>
-        <ChevronDown
-          size={16}
-          className={`text-[var(--gray-10)] transition-transform duration-200 ${
-            open ? "rotate-180" : ""
-          }`}
-        />
-      </button>
+        <button
+          type="button"
+          onClick={() => setOpen((current) => !current)}
+          aria-expanded={open}
+          className="flex min-h-[44px] w-full cursor-pointer items-center gap-2.5 px-3.5 py-2 text-left transition-colors hover:bg-[var(--gray-a3)]"
+        >
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--accent-a3)] text-[var(--accent-11)] [&>svg]:h-[13px] [&>svg]:w-[13px]">
+            {icon}
+          </span>
+          <Text size="2" weight="medium" className="flex-1">
+            {title}
+          </Text>
+          <ChevronDown
+            size={16}
+            className={`text-[var(--gray-9)] transition-transform duration-200 ${
+              open ? "rotate-180" : ""
+            }`}
+          />
+        </button>
 
-      {action && open && <Box className="shrink-0">{action}</Box>}
+        {action && open && <Box className="shrink-0">{action}</Box>}
       </Flex>
 
-      {open && <Box px="3" pb="3">{children}</Box>}
-    </Box>
+      {open &&
+        (flush ? (
+          // Rows go edge to edge, with their own dividers.
+          <div className="settings-rows">{children}</div>
+        ) : (
+          <Box px="3.5" pb="3" pt="3">
+            {children}
+          </Box>
+        ))}
+    </div>
   );
 };
 
 /**
- * One of the three highlighted actions under the name.
+ * A panel action ("Block", "Delete chat", "Add people") as a
+ * Settings row: round icon, label, red when it's destructive.
+ * Put several inside one SettingsGroup. When it's disabled,
+ * `title` (the reason) shows under the label.
  */
 export const HighlightAction = ({
   icon,
@@ -92,38 +111,20 @@ export const HighlightAction = ({
   danger?: boolean;
   disabled?: boolean;
   onClick?: () => void;
+  /** In-app link (keeps the chat page, no full reload). */
   href?: string;
 }) => {
-  const className = `flex flex-1 min-w-0 cursor-pointer flex-col items-center gap-1.5 rounded-xl px-1 py-2 text-center transition-colors hover:bg-[var(--gray-a3)] disabled:cursor-not-allowed disabled:opacity-50 ${
-    danger ? "text-[var(--red-11)]" : "text-[var(--gray-12)]"
-  }`;
+  const router = useRouter();
 
-  const content = (
-    <>
-      <span
-        className={`flex h-10 w-10 items-center justify-center rounded-full ${
-          danger ? "bg-[var(--red-a3)]" : "bg-[var(--accent-a3)] text-[var(--accent-11)]"
-        }`}
-      >
-        {icon}
-      </span>
-      <span className="w-full truncate text-xs font-medium">{label}</span>
-    </>
-  );
-
-  return href ? (
-    <Link href={href} className={className} title={title}>
-      {content}
-    </Link>
-  ) : (
-    <button
-      type="button"
-      className={className}
-      onClick={onClick}
+  return (
+    <SettingsItem
+      icon={icon}
+      label={label}
+      hint={disabled && title ? title : undefined}
+      danger={danger}
       disabled={disabled}
-      title={title}
-    >
-      {content}
-    </button>
+      chevron={Boolean(href)}
+      onClick={href ? () => router.push(href) : onClick}
+    />
   );
 };

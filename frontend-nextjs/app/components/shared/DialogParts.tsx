@@ -106,6 +106,7 @@ interface DialogHeaderProps {
 
   /** Disable the X, e.g. while the action is running. */
   closeDisabled?: boolean;
+
 }
 
 /**
@@ -190,22 +191,3 @@ export const DialogHeader: React.FC<DialogHeaderProps> = ({
   );
 };
 
-/**
- * Footer row: equal-width buttons, same height and spacing in
- * every dialog. With `stack` (3+ actions) they go full-width
- * in a column, primary action on top.
- */
-export const DialogActions: React.FC<{
-  children: React.ReactNode;
-  stack?: boolean;
-}> = ({ children, stack = false }) => (
-  <div
-    className={
-      stack
-        ? "dialog-actions mt-6 flex flex-col gap-2"
-        : "dialog-actions mt-6 grid auto-cols-fr grid-flow-col gap-2"
-    }
-  >
-    {children}
-  </div>
-);
