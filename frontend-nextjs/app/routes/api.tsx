@@ -19,13 +19,7 @@ export interface ApiResponse {
  * ============================================================
  */
 
-export interface IsEmailExistRequest {
-  email: string;
-}
 
-export interface IsEmailExistResponse extends ApiResponse {
-  exists?: boolean;
-}
 
 export interface ValidateUserRequest {
   email: string;
@@ -107,20 +101,76 @@ export interface UserResponse {
   onlineStatus?: string;
 }
 
-export interface GetUserByTokenResponse extends UserResponse {
-  success?: boolean;
-}
-
-export interface CreateUserRequest {
-  fullName: string;
+/**
+ * POST /auth/getUserByToken: the signed-in mail
+ * account and the chat profile in use. userId is
+ * null (needsProfile) until a chat profile exists.
+ */
+export interface GetUserByTokenResponse {
+  accountId: number;
+  /** Sign-in email of the mail account. */
   email: string;
-  phone?: string;
-  password: string;
+  isEmailVerified: boolean;
+  needsProfile: boolean;
+  userId: number | null;
+  fullName: string | null;
+  phone: string | null;
+  publicId: string | null;
+  role: string | null;
+  isDeactivated: boolean;
 }
 
-export interface CreateUserResponse extends ApiResponse {
-  userId?: number;
+/* ---------- Mail account + chat profiles ---------- */
+
+export interface LookupEmailResponse {
+  email: string;
+  exists: boolean;
+  hasPassword: boolean;
 }
+
+export interface SignInResult {
+  needsProfile: boolean;
+  userId: number | null;
+}
+
+export interface MailAccount {
+  accountId: number;
+  email: string;
+  isEmailVerified: boolean;
+  hasPassword: boolean;
+  profileCount: number;
+  createdAt: string;
+}
+
+export interface ChatProfileSummary {
+  userId: number;
+  fullName: string;
+  publicId: string;
+  isDeactivated: boolean;
+  isEmailVerified: boolean;
+  /** Open in this browser. */
+  isActive: boolean;
+}
+
+export interface TransferCode {
+  code: string;
+  expiresAt: string;
+  profile: { userId: number; fullName: string; publicId: string };
+}
+
+export interface UsernameCheck {
+  available: boolean;
+  message: string | null;
+}
+
+export interface LinkInfo {
+  valid: boolean;
+  reason?: "notfound" | "expired";
+  action?: "VERIFY_EMAIL" | "RESET_PASSWORD" | "CHANGE_EMAIL";
+  email?: string | null;
+}
+
+
 
 export type GetAllUsersResponse = UserResponse[];
 
@@ -193,6 +243,8 @@ export interface UserSocialLink {
 }
 
 export interface UserContact {
+  /** Public email shown on the profile (not the sign-in email). */
+  email?: string;
   website?: string;
   socials?: UserSocialLink[];
 }
@@ -212,6 +264,35 @@ export type GroupInviteLevel =
   | "EVERYONE"
   | "CONTACTS"
   | "NOBODY";
+
+/**
+ * EVERYONE: anyone you share a chat or group with.
+ * DIRECT:   only people you have a 1:1 chat with.
+ */
+export type ActivityVisibility = "EVERYONE" | "DIRECT" | "NOBODY";
+
+export interface UserActivityPrivacy {
+  onlineStatus: ActivityVisibility;
+  lastSeen: ActivityVisibility;
+  readReceipts: boolean;
+  typingIndicator: boolean;
+}
+
+export type ActivityKey = keyof UserActivityPrivacy;
+
+/** Per person: true = show, false = hide, null = my default. */
+export type ActivityOverride = Record<ActivityKey, boolean | null>;
+
+export interface ActivityPersonResponse {
+  override: ActivityOverride;
+  defaults: UserActivityPrivacy;
+}
+
+export interface ActivityPerson extends ActivityOverride {
+  userId: number;
+  fullName: string;
+  publicId: string;
+}
 
 export interface UserGroupSettings {
   defaults: {
@@ -244,6 +325,32 @@ export interface BlockStatus {
   blockedMe: boolean;
 }
 
+export interface IgnoredUser {
+  userId: number;
+  fullName: string;
+  publicId: string;
+  ignoredAt: string;
+}
+
+export interface IgnoreStatus {
+  ignoredByMe: boolean;
+  /** Unignore: messages moved into the chat. */
+  released?: number;
+}
+
+/** A message held back because I ignore its sender. */
+export interface IgnoredMessage {
+  messageId: number;
+  conversationId: number;
+  senderId: number;
+  senderName: string;
+  senderPublicId: string | null;
+  message: string;
+  createdAt: string;
+  editedAt?: string | null;
+  isDeleted?: boolean;
+}
+
 export interface MyGroupSummary {
   conversationId: number;
   name: string;
@@ -259,6 +366,7 @@ export interface MyGroupSummary {
 
 export interface MyProfile {
   userId: number;
+  accountId: number;
   fullName: string;
   email: string;
   phone: string;
@@ -270,6 +378,7 @@ export interface MyProfile {
   contact: UserContact | null;
   privacy: UserPrivacy;
   groupSettings: UserGroupSettings;
+  activityPrivacy: UserActivityPrivacy;
   isDeactivated: boolean;
 }
 
@@ -296,6 +405,7 @@ export interface GetUserByPublicIdResponse {
   isOwner: boolean;
   blockedByMe?: boolean;
   blockedMe?: boolean;
+  ignoredByMe?: boolean;
   email: string | null;
   phone: string | null;
   contact: UserContact | null;
@@ -311,25 +421,6 @@ export interface GetUserByPublicIdResponse {
     location: boolean;
   };
   privacy?: UserPrivacy;
-}
-
-export interface SavedAccount {
-  userId: number;
-  fullName: string;
-  email: string;
-  publicId: string;
-  isEmailVerified: boolean;
-  isActive: boolean;
-  /** false: remembered here but needs a password */
-  isSignedIn: boolean;
-}
-
-export interface SavedAccountsResponse {
-  accounts: SavedAccount[];
-}
-
-export interface LogoutResult extends ApiResponse {
-  switchedTo?: number | null;
 }
 
 /**
@@ -644,8 +735,17 @@ const API_ENDPOINTS = {
    * ----------------------------------------------------------
    */
 
-  IsEmailExist:
-    `${defaultURL}/auth/isEmailExist`,
+  LookupEmail:
+    `${defaultURL}/auth/lookupEmail`,
+
+  RequestSetup:
+    `${defaultURL}/auth/requestSetup`,
+
+  SetupInfo:
+    `${defaultURL}/auth/setupInfo`,
+
+  CompleteSetup:
+    `${defaultURL}/auth/completeSetup`,
 
   ValidateUser:
     `${defaultURL}/auth/validateUser`,
@@ -663,6 +763,9 @@ const API_ENDPOINTS = {
   ValidateLink:
     `${defaultURL}/auth/validateLink`,
 
+  LinkInfo:
+    `${defaultURL}/auth/linkInfo`,
+
   SendOtp:
     `${defaultURL}/auth/sendOtp`,
 
@@ -676,11 +779,6 @@ const API_ENDPOINTS = {
    * Users
    * ----------------------------------------------------------
    */
-
-  CreateUser:
-    `${defaultURL}/auth/createUser`,
-
-
 
   GetUserByToken:
     `${defaultURL}/auth/getUserByToken`,
@@ -707,9 +805,6 @@ const API_ENDPOINTS = {
 
   ReactivateMyAccount:
     `${defaultURL}/auth/reactivateMyAccount`,
-
-  ForgetAccount:
-    `${defaultURL}/auth/forgetAccount`,
 
   ResetAccount:
     `${defaultURL}/chat/account/reset`,
@@ -744,6 +839,36 @@ const API_ENDPOINTS = {
   UnblockUser:
     `${defaultURL}/chat/blocks/unblock`,
 
+  ActivityPrivacy:
+    `${defaultURL}/chat/privacy/activity`,
+
+  UpdateActivityPrivacy:
+    `${defaultURL}/chat/privacy/activity/update`,
+
+  ActivityPeople:
+    `${defaultURL}/chat/privacy/activity/people`,
+
+  ActivityPerson:
+    `${defaultURL}/chat/privacy/activity/person`,
+
+  UpdateActivityPerson:
+    `${defaultURL}/chat/privacy/activity/person/update`,
+
+  IgnoredUsers:
+    `${defaultURL}/chat/ignores`,
+
+  IgnoreStatus:
+    `${defaultURL}/chat/ignores/status`,
+
+  IgnoreUser:
+    `${defaultURL}/chat/ignores/ignore`,
+
+  UnignoreUser:
+    `${defaultURL}/chat/ignores/unignore`,
+
+  IgnoredMessages:
+    `${defaultURL}/chat/ignores/messages`,
+
   DeleteChat:
     `${defaultURL}/chat/conversations/delete`,
 
@@ -765,18 +890,45 @@ const API_ENDPOINTS = {
 
   /**
    * ----------------------------------------------------------
-   * Saved accounts (multi-account)
+   * Mail account + chat profiles
    * ----------------------------------------------------------
    */
 
-  SavedAccounts:
-    `${defaultURL}/auth/savedAccounts`,
+  Account:
+    `${defaultURL}/auth/account`,
 
-  SwitchAccount:
-    `${defaultURL}/auth/switchAccount`,
+  ChangeEmail:
+    `${defaultURL}/auth/account/changeEmail`,
 
-  RemoveSavedAccount:
-    `${defaultURL}/auth/removeSavedAccount`,
+  ChangePassword:
+    `${defaultURL}/auth/account/changePassword`,
+
+  Profiles:
+    `${defaultURL}/auth/profiles`,
+
+  CreateProfile:
+    `${defaultURL}/auth/profiles/create`,
+
+  SwitchProfile:
+    `${defaultURL}/auth/profiles/switch`,
+
+  StartTransfer:
+    `${defaultURL}/auth/profiles/transfer/start`,
+
+  CancelTransfer:
+    `${defaultURL}/auth/profiles/transfer/cancel`,
+
+  ClaimTransfer:
+    `${defaultURL}/auth/profiles/transfer/claim`,
+
+  CheckUsername:
+    `${defaultURL}/auth/username/check`,
+
+  SuggestUsername:
+    `${defaultURL}/auth/username/suggest`,
+
+  UpdateUsername:
+    `${defaultURL}/auth/username/update`,
 
   /**
    * ----------------------------------------------------------

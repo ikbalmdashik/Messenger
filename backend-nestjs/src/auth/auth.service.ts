@@ -1,11 +1,14 @@
-import { BadRequestException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
-import { CreateUserDto, LoginDto } from './dto/create-auth.dto';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { LoginDto } from './dto/create-auth.dto';
 import { JwtService } from '@nestjs/jwt';
 import {
   AuthOtpEntity,
   AuthTokenEntity,
   DEFAULT_GROUP_SETTINGS,
   DEFAULT_PRIVACY,
+  DEFAULT_ACTIVITY_PRIVACY,
+  ActivityVisibility,
+  UserActivityPrivacy,
   GroupInviteLevel,
   UserGroupSettings,
   ProfileVisibility,
@@ -18,11 +21,48 @@ import {
   UserSocialLink,
 } from './entities/auth.entity';
 import { UserBlockEntity } from './entities/user-block.entity';
+import { UserIgnoreEntity } from './entities/user-ignore.entity';
+import { UserActivityOverrideEntity } from './entities/user-activity-override.entity';
+
+/**
+ * Usernames that would clash with app routes
+ * (/<username> is a public profile). Keep in sync
+ * with frontend app/routes/routes.tsx.
+ */
+export const RESERVED_PUBLIC_IDS = new Set([
+  'login',
+  'register',
+  'chat',
+  'settings',
+  'verify',
+  'secure-session',
+  '404',
+  'not-found',
+  'pages',
+  'api',
+  'home',
+  'favicon.ico',
+  'setup',
+  'create-profile',
+]);
+
+export const ACTIVITY_KEYS = [
+  'onlineStatus',
+  'lastSeen',
+  'readReceipts',
+  'typingIndicator',
+] as const;
+
+export type ActivityKey = (typeof ACTIVITY_KEYS)[number];
+
+/** true = show, false = hide, null = follow global. */
+export type ActivityOverride = Record<ActivityKey, boolean | null>;
 import { MoreThan, Repository } from 'typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from "bcrypt";
 import { customAlphabet } from 'nanoid';
-import { AuthLinkAction } from '@/mailer/mail.service';
+import { AuthLinkAction, MailService, normalizeEmail } from '@/mailer/mail.service';
+import { MailAccountEntity } from './entities/mail-account.entity';
 import { SessionEventsService } from './session-events.service';
 
 const MAX_EDUCATION_ENTRIES = 10;
@@ -100,15 +140,6 @@ const cleanYear = (
   return year;
 };
 
-export interface SavedAccountSummary {
-  userId: number;
-  fullName: string;
-  email: string;
-  publicId: string;
-  isEmailVerified: boolean;
-  isActive: boolean;
-}
-
 export interface ValidateLinkOptions {
   token: string;
   newPassword?: string;
@@ -132,9 +163,20 @@ export class AuthService {
     @InjectRepository(UserBlockEntity)
     private blockRepository: Repository<UserBlockEntity>,
 
+    @InjectRepository(UserIgnoreEntity)
+    private ignoreRepository: Repository<UserIgnoreEntity>,
+
+    @InjectRepository(UserActivityOverrideEntity)
+    private activityOverrideRepository: Repository<UserActivityOverrideEntity>,
+
+    @InjectRepository(MailAccountEntity)
+    private accountRepository: Repository<MailAccountEntity>,
+
     private jwtService: JwtService,
 
     private sessionEvents: SessionEventsService,
+
+    private mailService: MailService,
   ) { };
 
   /**
@@ -144,7 +186,7 @@ export class AuthService {
   private async ExpireAllSessions(userId: number) {
     const sessions = await this.userSessionRepository.find({
       where: { userId: Number(userId), expiresAt: MoreThan(new Date()) },
-      select: { sessionId: true, userId: true },
+      select: { sessionId: true, accountId: true },
     });
 
     await this.userSessionRepository.update(
@@ -155,16 +197,10 @@ export class AuthService {
     for (const session of sessions) {
       this.sessionEvents.emit({
         type: 'revoked',
-        userId: session.userId,
+        accountId: session.accountId,
         sessionId: session.sessionId,
       });
     }
-  }
-
-  //check wether email is exist or not
-  async IsEmailExist(email: string) {
-    const result = await this.userRepository.findOne({ where: { email: email } });
-    return result == null ? false : true;
   }
 
   // hash password using bcrypt
@@ -173,136 +209,92 @@ export class AuthService {
     return await bcrypt.hash(password, salt);
   }
 
-  // create user
-  async CreateUser(createUserDto: CreateUserDto) {
-    try {
-      const isEmailExist = await this.IsEmailExist(createUserDto.email);
+  /** Mail account for an email (any case), or null. */
+  FindAccountByEmail(email: unknown) {
+    const normalized = normalizeEmail(email);
 
-      if (isEmailExist) {
-        return { message: "Email is already exist!" };
-      }
-
-      // Generate unique publicId
-      const basePublicId = createUserDto.email.split('@')[0];
-      let publicId = basePublicId;
-      let isPublicIdExist = await this.userRepository.findOne({ where: { publicId } });
-
-      while (isPublicIdExist) {
-        const randomSuffix = Math.floor(1000 + Math.random() * 9000); // 4-digit suffix
-        const candidateId = `${basePublicId}${randomSuffix}`;
-
-        isPublicIdExist = await this.userRepository.findOne({ where: { publicId: candidateId } });
-
-        if (!isPublicIdExist) {
-          publicId = candidateId;
-        }
-      }
-
-      const hashedPassword = await this.HashPassword(createUserDto.password);
-
-      const user: UsersEntity = new UsersEntity();
-      user.fullName = createUserDto.fullName;
-      user.email = createUserDto.email;
-      user.publicId = publicId;
-      user.phone = createUserDto.phone;
-      user.password = hashedPassword;
-      user.role = createUserDto.role;
-
-      await this.userRepository.save(user);
-
-      return { message: "User created." };
-    } catch (error: unknown) {
-      if (error instanceof Error) {
-        throw new Error(error.message);
-      }
-      throw new Error("Unknown error occurred");
-    }
+    return normalized
+      ? this.accountRepository.findOne({ where: { email: normalized } })
+      : Promise.resolve(null);
   }
 
-  // validate user and send token
+  /**
+   * Step 1 of signing in (and of "verify it's you"):
+   * check the password or emailed code and hand out a
+   * short-lived one-time token for the next step.
+   */
   async validateUser(loginDto: LoginDto) {
     const { email, password, otp } = loginDto;
 
-    // 1. Neither password nor OTP provided
     if (!password && !otp) {
       return {
         success: false,
-        message: 'Password or OTP is required',
+        message: 'Password or code is required',
       };
     }
 
-    // 2. Find user
-    const user = await this.userRepository.findOne({
-      where: { email },
-    });
+    const account = await this.FindAccountByEmail(email);
 
-    if (!user) {
+    if (!account) {
       return {
         success: false,
-        message: 'Email not found!',
+        message: 'No account uses this email.',
       };
     }
 
-    // 3. Validate credentials (OTP or Password)
-    let isAuthenticated = false;
-
     if (otp) {
-      // const otpRecord = await this.auth_repo.findOne({
-      //   where: {
-      //     userId: user.userId,
-      //     token: otp,
-      //     used: false,
-      //   },
-      // });
-
       const otpRecord = await this.auth_otp_repo.findOne({
         where: {
-          userId: user.userId,
-          isUsed: false
-        }, order: {
-          createdAt: 'DESC'
-        }
+          accountId: account.accountId,
+          isUsed: false,
+        },
+        order: {
+          createdAt: 'DESC',
+        },
       });
 
       if (!otpRecord) {
         return {
           success: false,
-          message: 'Invalid or already used OTP',
+          message: 'Invalid or already used code',
         };
       }
 
       if (new Date() > new Date(otpRecord.expiresAt)) {
         return {
           success: false,
-          message: 'OTP has expired',
+          message: 'The code has expired',
         };
       }
 
       if (otpRecord.attempts >= 5) {
-        otpRecord.isUsed = true; // Invalidate OTP due to too many failed attempts
+        otpRecord.isUsed = true;
         await this.auth_otp_repo.save(otpRecord);
-        throw new BadRequestException('Too many failed attempts. Please request a new OTP.');
+        throw new BadRequestException('Too many failed attempts. Please request a new code.');
       }
 
-      const isMatch = await bcrypt.compare(otp, otpRecord.otpHash);
+      const isMatch = await bcrypt.compare(String(otp).trim(), otpRecord.otpHash);
 
       if (!isMatch) {
-        // Increment failed attempts on wrong code
         otpRecord.attempts += 1;
         await this.auth_otp_repo.save(otpRecord);
-        throw new UnauthorizedException('Invalid OTP');
+        throw new UnauthorizedException('Invalid code');
       }
 
-      // Mark the OTP as used
       otpRecord.isUsed = true;
       await this.auth_otp_repo.save(otpRecord);
+    } else {
+      if (!account.password) {
+        return {
+          success: false,
+          noPassword: true,
+          message: "This account has no password yet. Use the setup email to set one.",
+        };
+      }
 
-      isAuthenticated = true;
-
-    } else if (password) {
       const isPasswordValid = await bcrypt.compare(
-        password,
-        user.password,
+        String(password),
+        account.password,
       );
 
       if (!isPasswordValid) {
@@ -311,123 +303,166 @@ export class AuthService {
           message: 'Wrong password',
         };
       }
-
-      isAuthenticated = true;
     }
 
-    // 4. Common Post-Authentication Workflow (Runs for both OTP and Password)
-    if (isAuthenticated) {
-      // Invalidate all existing unused active tokens/sessions for this user
-      await this.auth_repo.update(
-        {
-          userId: user.userId,
-          used: false,
-        },
-        {
-          used: true,
-          usedFor: 'Invalidated by new token request',
-        },
-      );
+    // Older unused step tokens are void.
+    await this.auth_repo.update(
+      { accountId: account.accountId, used: false, usedFor: 'STEP' },
+      { used: true },
+    );
 
-      // Generate new active token
-      const generateToken = customAlphabet(
-        '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ',
-        64,
-      );
-      const token = generateToken();
+    const token = customAlphabet(
+      '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ',
+      64,
+    )();
 
-      const newAuth = await this.auth_repo.save({
-        userId: user.userId,
-        token: token,
-        usedFor: 'Unused!',
-        createdAt: new Date(),
-        expiresAt: new Date(Date.now() + 1000 * 60 * 15), // 15 minutes
-        used: false,
-      });
-
-      return {
-        success: true,
-        token: newAuth.token,
-        user,
-      };
-    }
+    await this.auth_repo.save({
+      accountId: account.accountId,
+      token,
+      usedFor: 'STEP',
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 1000 * 60 * 15),
+      used: false,
+    });
 
     return {
-      success: false,
-      message: 'Authentication failed',
+      success: true,
+      token,
     };
   }
 
+  /**
+   * What an emailed link is for, without using it
+   * (the page then shows the right form).
+   */
+  async LinkInfo(token: unknown) {
+    const record =
+      typeof token === 'string' && token
+        ? await this.auth_repo.findOne({ where: { token } })
+        : null;
+
+    const actions: string[] = [
+      AuthLinkAction.VERIFY_EMAIL,
+      AuthLinkAction.RESET_PASSWORD,
+      AuthLinkAction.CHANGE_EMAIL,
+    ];
+
+    if (!record || !record.accountId || !actions.includes(record.usedFor)) {
+      return { valid: false, reason: 'notfound' as const };
+    }
+
+    if (record.used || record.expiresAt < new Date()) {
+      return { valid: false, reason: 'expired' as const, action: record.usedFor };
+    }
+
+    return {
+      valid: true,
+      action: record.usedFor,
+      email: record.usedFor === AuthLinkAction.CHANGE_EMAIL ? record.email : null,
+    };
+  }
+
+  /**
+   * Emailed links (/verify/:token): confirm email,
+   * reset password, confirm a new sign-in email.
+   */
   async validateLink(options: ValidateLinkOptions) {
     const { token, newPassword } = options;
 
-    // 1. Fetch token record
     const record = await this.auth_repo.findOne({
       where: { token },
     });
 
-    if (!record) {
-      throw new NotFoundException('Token not found or invalid');
+    if (!record || !record.accountId) {
+      throw new NotFoundException('Link not found or invalid');
     }
 
     if (record.used) {
       throw new BadRequestException('Link has already been used');
     }
 
-    // 2. Check expiration
     if (record.expiresAt < new Date()) {
       throw new BadRequestException('Link has expired. Please request a new one.');
     }
 
-    // 3. Fetch user
-    const user = await this.userRepository.findOne({
-      where: { userId: record.userId },
+    const account = await this.accountRepository.findOne({
+      where: { accountId: record.accountId },
     });
 
-    if (!user) {
-      throw new NotFoundException('User associated with this token no longer exists');
+    if (!account) {
+      throw new NotFoundException('This account no longer exists');
     }
 
-    // 4. Branch based on token's action
     switch (record.usedFor) {
       case AuthLinkAction.VERIFY_EMAIL: {
-        if (user.isEmailVerified) {
-          record.used = true;
-          await this.auth_repo.save(record);
-          return { success: true, action: AuthLinkAction.VERIFY_EMAIL, message: 'Email is already verified.' };
-        }
-
-        user.isEmailVerified = true;
         record.used = true;
-
-        await this.userRepository.save(user);
         await this.auth_repo.save(record);
+
+        if (!account.isEmailVerified) {
+          await this.MarkAccountVerified(account);
+        }
 
         return {
           success: true,
           action: AuthLinkAction.VERIFY_EMAIL,
-          message: 'Email verified successfully! You can now log in.',
+          message: 'Email confirmed! You can now sign in.',
         };
       }
 
       case AuthLinkAction.RESET_PASSWORD: {
-        // Require newPassword for password reset execution
         if (!newPassword) {
           throw new BadRequestException(
             'newPassword is required to complete password reset',
           );
         }
 
-        user.password = await this.HashPassword(newPassword);
-        record.used = true;
+        this.AssertPassword(newPassword);
 
-        await this.userRepository.save(user);
+        account.password = await this.HashPassword(newPassword);
+        await this.accountRepository.save(account);
+
+        record.used = true;
         await this.auth_repo.save(record);
 
         return {
           success: true,
           action: AuthLinkAction.RESET_PASSWORD,
-          message: 'Password reset successfully. You can now log in.',
+          message: 'Password reset successfully. You can now sign in.',
+        };
+      }
+
+      case AuthLinkAction.CHANGE_EMAIL: {
+        const newEmail = normalizeEmail(record.email);
+
+        if (!newEmail) {
+          throw new BadRequestException('Link not found or invalid');
+        }
+
+        const taken = await this.FindAccountByEmail(newEmail);
+
+        if (taken && taken.accountId !== account.accountId) {
+          throw new BadRequestException('Another account already uses this email.');
+        }
+
+        const oldEmail = account.email;
+
+        account.email = newEmail;
+        await this.accountRepository.save(account);
+
+        record.used = true;
+        await this.auth_repo.save(record);
+
+        // Proves ownership of the new address too.
+        await this.MarkAccountVerified(account);
+
+        void this.mailService
+          .SendEmailChangedNotice(oldEmail, newEmail)
+          .catch(() => undefined);
+
+        return {
+          success: true,
+          action: AuthLinkAction.CHANGE_EMAIL,
+          message: `Your sign-in email is now ${newEmail}.`,
         };
       }
 
@@ -436,65 +471,116 @@ export class AuthService {
     }
   }
 
+  /** Minimum password rules (shared by setup / reset / change). */
+  AssertPassword(password: unknown): asserts password is string {
+    if (typeof password !== 'string' || password.length < 8) {
+      throw new BadRequestException('Password must be at least 8 characters.');
+    }
+
+    if (password.length > 128) {
+      throw new BadRequestException('Password is too long.');
+    }
+  }
+
+  /** Account confirmed: its chat profiles get the badge. */
+  async MarkAccountVerified(account: MailAccountEntity) {
+    if (!account.isEmailVerified) {
+      account.isEmailVerified = true;
+      await this.accountRepository.save(account);
+    }
+
+    await this.userRepository.update(
+      { accountId: account.accountId },
+      { isEmailVerified: true },
+    );
+  }
+
+  /**
+   * Step 2 of signing in: trade the one-time token
+   * from validateUser for a session. An unconfirmed
+   * email gets a confirmation link instead.
+   */
   async validateTokenAndLogin(
     token: string,
     client: { userAgent?: string; ipAddress?: string } = {},
   ) {
-
     if (!token) {
-      throw new BadRequestException("Token is required!")
+      throw new BadRequestException('Token is required!');
     }
 
     const record = await this.auth_repo.findOne({
       where: { token },
     });
 
-    if (!record) {
-      throw new NotFoundException('Token Not Found');
+    if (
+      !record ||
+      !record.accountId ||
+      record.usedFor !== 'STEP' ||
+      record.used ||
+      record.expiresAt < new Date()
+    ) {
+      throw new UnauthorizedException('Sign-in expired. Please try again.');
     }
 
-    if (record.used) {
-      throw new BadRequestException('Token already used');
-    }
-
-    // Check expiration
-    if (record.expiresAt < new Date()) {
-      throw new BadRequestException('Token expired');
-    }
-
-    // Load user
-    const user = await this.userRepository.findOne({
-      where: { userId: record.userId },
+    const account = await this.accountRepository.findOne({
+      where: { accountId: record.accountId },
     });
 
-    if (!user) {
-      throw new BadRequestException('User not found');
+    if (!account) {
+      throw new UnauthorizedException('Account not found');
     }
 
     record.used = true;
     record.usedFor = 'LOGIN';
     await this.auth_repo.save(record);
 
-    // A deactivated profile can log in, but stays
-    // deactivated until it is explicitly reactivated
-    // (see ReactivateMyAccount).
+    if (!account.isEmailVerified) {
+      await this.mailService
+        .Send_Link(account.email, AuthLinkAction.VERIFY_EMAIL)
+        .catch(() => undefined);
 
-    // One session per login so each device shows up
-    // separately under "Where you're logged in".
+      throw new ForbiddenException(
+        `Confirm your email first. We sent a link to ${account.email}.`,
+      );
+    }
+
+    return this.CreateSession(account, client);
+  }
+
+  /**
+   * New session for a mail account. It opens the last
+   * used chat profile, else the first one, else none
+   * (the browser then asks to create one).
+   */
+  async CreateSession(
+    account: MailAccountEntity,
+    client: { userAgent?: string; ipAddress?: string } = {},
+  ) {
+    const profiles = await this.userRepository.find({
+      where: { accountId: account.accountId },
+      select: { userId: true },
+      order: { userId: 'ASC' },
+    });
+
+    const profileId =
+      profiles.find((profile) => profile.userId === account.lastProfileId)
+        ?.userId ??
+      profiles[0]?.userId ??
+      null;
 
     const sessionJwt = this.jwtService.sign({
       sub: {
-        user: user.userId
+        account: account.accountId,
       },
       jti: customAlphabet('0123456789abcdefghijklmnopqrstuvwxyz', 16)(),
     }, {
       secret: process.env.JWT_SECRET,
-      expiresIn: '1d'
+      expiresIn: '1d',
     });
 
     const newSession = await this.userSessionRepository.save({
-      userId: user.userId,
-      user: user,
+      accountId: account.accountId,
+      userId: profileId,
       tokenIdentifier: sessionJwt,
       deviceInfo: (client.userAgent ?? '').slice(0, 300) || 'Unknown device',
       ipAddress: (client.ipAddress ?? '').slice(0, 64) || 'Unknown',
@@ -506,11 +592,16 @@ export class AuthService {
 
     this.sessionEvents.emit({
       type: 'created',
-      userId: user.userId,
+      accountId: account.accountId,
       sessionId: newSession.sessionId,
     });
 
-    return { userId: user.userId, access_token: newSession.tokenIdentifier };
+    return {
+      accountId: account.accountId,
+      userId: profileId,
+      needsProfile: profileId === null,
+      access_token: newSession.tokenIdentifier,
+    };
   }
 
   async logout(token: string) {
@@ -531,71 +622,65 @@ export class AuthService {
 
     this.sessionEvents.emit({
       type: 'revoked',
-      userId: session.userId,
+      accountId: session.accountId,
       sessionId: session.sessionId,
     });
   }
 
+  /**
+   * Forgot password (after the emailed code): set a
+   * new password with the one-time step token.
+   */
   async change_password(token: string, newPassword: string) {
-    // 1️ Find token in DB
     const resetToken = await this.auth_repo.findOne({
       where: { token },
     });
 
-    if (!resetToken) {
-      throw new NotFoundException('Token not found.');
+    if (
+      !resetToken ||
+      !resetToken.accountId ||
+      resetToken.usedFor !== 'STEP' ||
+      resetToken.used
+    ) {
+      throw new BadRequestException('Verification expired. Please try again.');
     }
 
-    if (resetToken.used) {
-      throw new BadRequestException('Token already used');
-    }
-
-    // 2️ Check expiry
     if (resetToken.expiresAt < new Date()) {
-      throw new BadRequestException('Token expired.');
+      throw new BadRequestException('Verification expired. Please try again.');
     }
 
-    // 3️ Get the user
-    const user = await this.userRepository.findOne({
-      where: { userId: resetToken.userId },
-    });
+    this.AssertPassword(newPassword);
 
-    if (!user) {
-      throw new BadRequestException('User not found.');
-    }
+    await this.accountRepository.update(
+      { accountId: resetToken.accountId },
+      { password: await this.HashPassword(newPassword) },
+    );
 
-    // 4️ Hash new password
-    const hashedPassword = await bcrypt.hash(newPassword, 12);
-
-    // 5️ Update password
-    user.password = hashedPassword;
-    await this.userRepository.save(user);
-
-    // 6️ Invalidate token (delete or mark as used)
-    // await this.auth_repo.delete({ id: resetToken.id });
     await this.auth_repo.update({ id: resetToken.id }, { used: true });
 
     return { success: true };
   }
 
+  /**
+   * Active session for a token. Runs on every request,
+   * so no joins: callers load what they need.
+   */
   async findValidToken(token: string) {
-    const tokenRecord = await this.userSessionRepository.findOne({
+    if (!token) {
+      return null;
+    }
+
+    const session = await this.userSessionRepository.findOne({
       where: {
         tokenIdentifier: token,
-      }, relations: {
-        user: true
-      }
+      },
     });
 
-    if (!tokenRecord) {
+    if (!session || session.expiresAt < new Date()) {
       return null;
     }
 
-    if (tokenRecord.expiresAt < new Date()) {
-      return null;
-    }
-
-    return tokenRecord;
+    return session;
   }
 
   async searchByPublicId(publicId: string): Promise<UsersEntity[]> {
@@ -623,43 +708,52 @@ export class AuthService {
       .getMany();
   }
 
+  /**
+   * Who is signed in: the mail account and the chat
+   * profile in use (null -> create one first).
+   */
   async getUserByToken(token: string) {
-    // 1. Find session matching the token and ensure it is not expired
-    if (!token) {
-      throw new UnauthorizedException("Token not found!")
-    }
-    const session = await this.userSessionRepository.findOne({
-      where: {
-        tokenIdentifier: token,
-        expiresAt: MoreThan(new Date()), // Exclude expired sessions
-      },
+    const session = await this.findValidToken(token);
 
-      relations: {
-        user: true
-      }
-    });
-
-    if (!session || !session.user) {
+    if (!session) {
       throw new UnauthorizedException('Invalid or expired session token.');
     }
 
-    return this.ToSafeUser(session.user);
-  }
+    const [account, user] = await Promise.all([
+      this.accountRepository.findOne({
+        where: { accountId: session.accountId },
+        select: { accountId: true, email: true, isEmailVerified: true },
+      }),
+      session.userId
+        ? this.userRepository.findOne({
+            where: { userId: session.userId },
+            select: {
+              userId: true,
+              fullName: true,
+              phone: true,
+              publicId: true,
+              role: true,
+              isDeactivated: true,
+            },
+          })
+        : Promise.resolve(null),
+    ]);
 
-  /**
-   * Fields that are safe to send to the browser
-   * (no password hash).
-   */
-  ToSafeUser(user: UsersEntity) {
+    if (!account) {
+      throw new UnauthorizedException('Account not found.');
+    }
+
     return {
-      userId: user.userId,
-      fullName: user.fullName,
-      email: user.email,
-      phone: user.phone,
-      publicId: user.publicId,
-      role: user.role,
-      isEmailVerified: user.isEmailVerified,
-      isDeactivated: Boolean(user.isDeactivated),
+      accountId: account.accountId,
+      email: account.email,
+      isEmailVerified: account.isEmailVerified,
+      needsProfile: !user,
+      userId: user?.userId ?? null,
+      fullName: user?.fullName ?? null,
+      phone: user?.phone ?? null,
+      publicId: user?.publicId ?? null,
+      role: user?.role ?? null,
+      isDeactivated: Boolean(user?.isDeactivated),
     };
   }
 
@@ -681,7 +775,6 @@ export class AuthService {
         userId: true,
         fullName: true,
         phone: true,
-        email: true,
         publicId: true,
         role: true,
         isEmailVerified: true,
@@ -734,8 +827,14 @@ export class AuthService {
       isOwner,
       blockedByMe: block.blockedByMe,
       blockedMe: block.blockedMe,
+      ignoredByMe:
+        viewerId !== null && !isOwner
+          ? await this.IsIgnoring(viewerId, user.userId)
+          : false,
 
-      email: showContact ? user.email : null,
+      // Public email the user chose (contact.email). The
+      // sign-in email stays private.
+      email: showContact ? user.contact?.email || null : null,
       phone: showContact ? user.phone || null : null,
       contact: showContact ? user.contact ?? null : null,
 
@@ -794,8 +893,8 @@ export class AuthService {
       where: { userId: Number(userId) },
       select: {
         userId: true,
+        accountId: true,
         fullName: true,
-        email: true,
         phone: true,
         publicId: true,
         role: true,
@@ -805,6 +904,7 @@ export class AuthService {
         contact: true,
         privacy: true,
         groupSettings: true,
+        activityPrivacy: true,
         isDeactivated: true,
       },
     });
@@ -813,10 +913,17 @@ export class AuthService {
       throw new NotFoundException('User not found');
     }
 
+    const account = await this.accountRepository.findOne({
+      where: { accountId: user.accountId },
+      select: { accountId: true, email: true },
+    });
+
     return {
       userId: user.userId,
+      accountId: user.accountId,
       fullName: user.fullName,
-      email: user.email,
+      // Sign-in email of the owning mail account.
+      email: account?.email ?? '',
       phone: user.phone ?? '',
       publicId: user.publicId,
       role: user.role,
@@ -826,8 +933,187 @@ export class AuthService {
       contact: user.contact ?? null,
       privacy: { ...DEFAULT_PRIVACY, ...(user.privacy ?? {}) },
       groupSettings: this.ResolveGroupSettings(user.groupSettings),
+      activityPrivacy: this.ResolveActivityPrivacy(user.activityPrivacy),
       isDeactivated: Boolean(user.isDeactivated),
     };
+  }
+
+  ResolveActivityPrivacy(
+    settings: UserActivityPrivacy | null | undefined,
+  ): UserActivityPrivacy {
+    return { ...DEFAULT_ACTIVITY_PRIVACY, ...(settings ?? {}) };
+  }
+
+  async GetActivityPrivacy(userId: number): Promise<UserActivityPrivacy> {
+    const user = await this.userRepository.findOne({
+      where: { userId: Number(userId) },
+      select: { userId: true, activityPrivacy: true },
+    });
+
+    return this.ResolveActivityPrivacy(user?.activityPrivacy);
+  }
+
+  /**
+   * Partial update; unknown keys are ignored,
+   * bad values rejected.
+   */
+  async UpdateActivityPrivacy(userId: number, body: unknown) {
+    if (!body || typeof body !== 'object') {
+      throw new BadRequestException('Invalid privacy settings.');
+    }
+
+    const raw = body as Record<string, unknown>;
+    const settings = await this.GetActivityPrivacy(userId);
+    const levels: ActivityVisibility[] = ['EVERYONE', 'DIRECT', 'NOBODY'];
+
+    for (const key of ['onlineStatus', 'lastSeen'] as const) {
+      if (raw[key] === undefined) {
+        continue;
+      }
+
+      if (!levels.includes(raw[key] as ActivityVisibility)) {
+        throw new BadRequestException(`Invalid value for ${key}.`);
+      }
+
+      settings[key] = raw[key] as ActivityVisibility;
+    }
+
+    for (const key of ['readReceipts', 'typingIndicator'] as const) {
+      if (raw[key] === undefined) {
+        continue;
+      }
+
+      if (typeof raw[key] !== 'boolean') {
+        throw new BadRequestException(`Invalid value for ${key}.`);
+      }
+
+      settings[key] = raw[key] as boolean;
+    }
+
+    await this.userRepository.update(
+      { userId: Number(userId) },
+      { activityPrivacy: settings },
+    );
+
+    return settings;
+  }
+
+  /* ---------- Per-person exceptions ---------- */
+
+  private toOverride(
+    row: UserActivityOverrideEntity | null | undefined,
+  ): ActivityOverride {
+    return {
+      onlineStatus: row?.onlineStatus ?? null,
+      lastSeen: row?.lastSeen ?? null,
+      readReceipts: row?.readReceipts ?? null,
+      typingIndicator: row?.typingIndicator ?? null,
+    };
+  }
+
+  /** All of ownerId's exceptions, by target user. */
+  async GetActivityOverrides(
+    ownerId: number,
+  ): Promise<Map<number, ActivityOverride>> {
+    const rows = await this.activityOverrideRepository.find({
+      where: { ownerId: Number(ownerId) },
+    });
+
+    return new Map(
+      rows.map((row) => [Number(row.targetId), this.toOverride(row)]),
+    );
+  }
+
+  async GetActivityOverride(ownerId: number, targetId: number) {
+    const row = await this.activityOverrideRepository.findOne({
+      where: { ownerId: Number(ownerId), targetId: Number(targetId) },
+    });
+
+    return this.toOverride(row);
+  }
+
+  /**
+   * Partial update of one person's exceptions.
+   * Each value: true / false / null (= default).
+   * A row with nothing left is removed.
+   */
+  async UpdateActivityOverride(
+    ownerId: number,
+    targetId: number,
+    body: unknown,
+  ) {
+    if (Number(ownerId) === Number(targetId)) {
+      throw new BadRequestException("That's you.");
+    }
+
+    if (!body || typeof body !== 'object') {
+      throw new BadRequestException('Invalid privacy settings.');
+    }
+
+    const target = await this.userRepository.findOne({
+      where: { userId: Number(targetId) },
+      select: { userId: true },
+    });
+
+    if (!target) {
+      throw new NotFoundException('User not found.');
+    }
+
+    const raw = body as Record<string, unknown>;
+
+    const existing = await this.activityOverrideRepository.findOne({
+      where: { ownerId: Number(ownerId), targetId: Number(targetId) },
+    });
+
+    const next = this.toOverride(existing);
+
+    for (const key of ACTIVITY_KEYS) {
+      if (raw[key] === undefined) {
+        continue;
+      }
+
+      if (raw[key] !== null && typeof raw[key] !== 'boolean') {
+        throw new BadRequestException(`Invalid value for ${key}.`);
+      }
+
+      next[key] = raw[key] as boolean | null;
+    }
+
+    const empty = ACTIVITY_KEYS.every((key) => next[key] === null);
+
+    if (empty) {
+      if (existing) {
+        await this.activityOverrideRepository.remove(existing);
+      }
+    } else {
+      await this.activityOverrideRepository.save(
+        this.activityOverrideRepository.create({
+          ...(existing ?? {}),
+          ownerId: Number(ownerId),
+          targetId: Number(targetId),
+          ...next,
+        }),
+      );
+    }
+
+    return next;
+  }
+
+  async ListActivityOverrides(ownerId: number) {
+    const rows = await this.activityOverrideRepository.find({
+      where: { ownerId: Number(ownerId) },
+      relations: { target: true },
+      order: { updatedAt: 'DESC' },
+    });
+
+    return rows
+      .filter((row) => row.target)
+      .map((row) => ({
+        userId: row.target.userId,
+        fullName: row.target.fullName,
+        publicId: row.target.publicId,
+        ...this.toOverride(row),
+      }));
   }
 
   ResolveGroupSettings(
@@ -916,10 +1202,10 @@ export class AuthService {
    * ============================================================
    */
 
-  async ListSessions(userId: number, currentToken?: string) {
+  async ListSessions(accountId: number, currentToken?: string) {
     const sessions = await this.userSessionRepository.find({
       where: {
-        userId: Number(userId),
+        accountId: Number(accountId),
         expiresAt: MoreThan(new Date()),
       },
       order: { lastActiveAt: 'DESC', createdAt: 'DESC' },
@@ -937,14 +1223,14 @@ export class AuthService {
   }
 
   async RevokeSession(
-    userId: number,
+    accountId: number,
     sessionId: number,
     verificationToken: unknown,
   ) {
-    await this.VerifyActionToken(userId, verificationToken, 'REVOKE_SESSION');
+    await this.VerifyAccountActionToken(accountId, verificationToken, 'REVOKE_SESSION');
 
     const session = await this.userSessionRepository.findOne({
-      where: { sessionId: Number(sessionId), userId: Number(userId) },
+      where: { sessionId: Number(sessionId), accountId: Number(accountId) },
     });
 
     if (!session) {
@@ -956,7 +1242,7 @@ export class AuthService {
 
     this.sessionEvents.emit({
       type: 'revoked',
-      userId: session.userId,
+      accountId: session.accountId,
       sessionId: session.sessionId,
     });
 
@@ -964,18 +1250,18 @@ export class AuthService {
   }
 
   async RevokeOtherSessions(
-    userId: number,
+    accountId: number,
     currentToken: string | undefined,
     verificationToken: unknown,
   ) {
-    await this.VerifyActionToken(
-      userId,
+    await this.VerifyAccountActionToken(
+      accountId,
       verificationToken,
       'REVOKE_OTHER_SESSIONS',
     );
 
     const sessions = await this.userSessionRepository.find({
-      where: { userId: Number(userId), expiresAt: MoreThan(new Date()) },
+      where: { accountId: Number(accountId), expiresAt: MoreThan(new Date()) },
     });
 
     const others = sessions.filter(
@@ -991,7 +1277,7 @@ export class AuthService {
     for (const session of others) {
       this.sessionEvents.emit({
         type: 'revoked',
-        userId: session.userId,
+        accountId: session.accountId,
         sessionId: session.sessionId,
       });
     }
@@ -1073,43 +1359,12 @@ export class AuthService {
         education: null,
         privacy: null,
         groupSettings: null,
+        activityPrivacy: null,
       },
     );
 
     await this.blockRepository.delete({ blockerId: Number(userId) });
-  }
-
-  /*
-   * ============================================================
-   * REMEMBERED ACCOUNTS (login page)
-   * ============================================================
-   */
-
-  /**
-   * Summaries for user IDs remembered on this browser.
-   * Deleted users are dropped.
-   */
-  async ResolveRememberedAccounts(userIds: number[]) {
-    if (userIds.length === 0) {
-      return [];
-    }
-
-    const users = await this.userRepository.find({
-      where: userIds.map((userId) => ({ userId })),
-      select: {
-        userId: true,
-        fullName: true,
-        email: true,
-        publicId: true,
-        isEmailVerified: true,
-      },
-    });
-
-    const byId = new Map(users.map((user) => [user.userId, user]));
-
-    return userIds
-      .map((id) => byId.get(id))
-      .filter((user): user is UsersEntity => Boolean(user));
+    await this.activityOverrideRepository.delete({ ownerId: Number(userId) });
   }
 
   /*
@@ -1194,6 +1449,86 @@ export class AuthService {
       }));
   }
 
+  /*
+   * ============================================================
+   * IGNORING
+   * ============================================================
+   *
+   * Softer than blocking: the ignored person can still
+   * send, but their direct messages are held back and
+   * only show in "Ignored messages".
+   */
+
+  async IsIgnoring(ignorerId: number, ignoredId: number) {
+    const count = await this.ignoreRepository.count({
+      where: { ignorerId: Number(ignorerId), ignoredId: Number(ignoredId) },
+    });
+
+    return count > 0;
+  }
+
+  /** IDs of everyone who ignores `userId`. */
+  async GetIgnorerIds(userId: number): Promise<number[]> {
+    const rows = await this.ignoreRepository.find({
+      where: { ignoredId: Number(userId) },
+      select: { ignorerId: true },
+    });
+
+    return rows.map((row) => Number(row.ignorerId));
+  }
+
+  async IgnoreUser(userId: number, targetUserId: number) {
+    if (Number(userId) === Number(targetUserId)) {
+      throw new BadRequestException("You can't ignore yourself.");
+    }
+
+    const target = await this.userRepository.findOne({
+      where: { userId: Number(targetUserId) },
+      select: { userId: true },
+    });
+
+    if (!target) {
+      throw new NotFoundException('User not found.');
+    }
+
+    if (!(await this.IsIgnoring(userId, targetUserId))) {
+      await this.ignoreRepository.save(
+        this.ignoreRepository.create({
+          ignorerId: Number(userId),
+          ignoredId: Number(targetUserId),
+        }),
+      );
+    }
+
+    return { ignoredByMe: true };
+  }
+
+  async UnignoreUser(userId: number, targetUserId: number) {
+    await this.ignoreRepository.delete({
+      ignorerId: Number(userId),
+      ignoredId: Number(targetUserId),
+    });
+
+    return { ignoredByMe: false };
+  }
+
+  async ListIgnored(userId: number) {
+    const rows = await this.ignoreRepository.find({
+      where: { ignorerId: Number(userId) },
+      relations: { ignored: true },
+      order: { createdAt: 'DESC' },
+    });
+
+    return rows
+      .filter((row) => row.ignored)
+      .map((row) => ({
+        userId: row.ignored.userId,
+        fullName: row.ignored.fullName,
+        publicId: row.ignored.publicId,
+        ignoredAt: row.createdAt,
+      }));
+  }
+
   /**
    * IDs the user blocked or was blocked by.
    */
@@ -1274,6 +1609,29 @@ export class AuthService {
     token: unknown,
     action: string,
   ) {
+    const user = await this.userRepository.findOne({
+      where: { userId: Number(userId) },
+      select: { userId: true, accountId: true },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException('Please verify it is you to continue.');
+    }
+
+    await this.VerifyAccountActionToken(user.accountId, token, action);
+  }
+
+  /**
+   * The one-time token from validateUser must belong
+   * to this mail account, be unused and unexpired.
+   * It is used up, so each sensitive action needs a
+   * fresh verification.
+   */
+  async VerifyAccountActionToken(
+    accountId: number,
+    token: unknown,
+    action: string,
+  ) {
     if (typeof token !== 'string' || !token) {
       throw new UnauthorizedException(
         'Please verify it is you to continue.',
@@ -1285,7 +1643,8 @@ export class AuthService {
     if (
       !record ||
       record.used ||
-      Number(record.userId) !== Number(userId) ||
+      record.usedFor !== 'STEP' ||
+      Number(record.accountId) !== Number(accountId) ||
       record.expiresAt < new Date()
     ) {
       throw new UnauthorizedException(
@@ -1372,17 +1731,97 @@ export class AuthService {
   }
 
   /**
-   * Delete the authenticated user's own account
-   * after confirming the password.
+   * Delete a chat profile of this mail account (after
+   * verification). The mail account stays; browsers
+   * using this profile move to another of its
+   * profiles, or to "create a chat profile".
    */
-  async DeleteMyAccount(userId: number, verificationToken: unknown) {
-    await this.VerifyActionToken(userId, verificationToken, 'DELETE_ACCOUNT');
+  async DeleteMyAccount(
+    accountId: number,
+    userId: number,
+    verificationToken: unknown,
+  ) {
+    if (!Number.isInteger(userId) || userId <= 0) {
+      throw new NotFoundException('That chat profile is not in your account.');
+    }
 
-    await this.ExpireAllSessions(userId);
+    const user = await this.userRepository.findOne({
+      where: { userId: Number(userId), accountId: Number(accountId) },
+      select: { userId: true, accountId: true },
+    });
+
+    if (!user) {
+      throw new NotFoundException('That chat profile is not in your account.');
+    }
+
+    await this.VerifyAccountActionToken(
+      user.accountId,
+      verificationToken,
+      'DELETE_ACCOUNT',
+    );
 
     await this.userRepository.delete(Number(userId));
 
-    return { success: true };
+    const fallback = await this.userRepository.findOne({
+      where: { accountId: user.accountId },
+      select: { userId: true },
+      order: { userId: 'ASC' },
+    });
+
+    await this.ReassignSessionsFrom(
+      user.accountId,
+      Number(userId),
+      fallback?.userId ?? null,
+    );
+
+    return { success: true, switchedTo: fallback?.userId ?? null };
+  }
+
+  /**
+   * Sessions of an account that use `fromUserId` now
+   * use `toUserId` (null: none). Their browsers are
+   * told to reload.
+   */
+  async ReassignSessionsFrom(
+    accountId: number,
+    fromUserId: number,
+    toUserId: number | null,
+  ) {
+    const sessions = await this.userSessionRepository.find({
+      where: {
+        accountId: Number(accountId),
+        expiresAt: MoreThan(new Date()),
+      },
+      select: { sessionId: true, accountId: true, userId: true },
+    });
+
+    // The FK already cleared deleted profiles to null.
+    const affected = sessions.filter(
+      (session) =>
+        session.userId === Number(fromUserId) || session.userId === null,
+    );
+
+    if (affected.length === 0) {
+      return;
+    }
+
+    await this.userSessionRepository.update(
+      affected.map((session) => session.sessionId),
+      { userId: toUserId },
+    );
+
+    await this.accountRepository.update(
+      { accountId: Number(accountId), lastProfileId: Number(fromUserId) },
+      { lastProfileId: toUserId },
+    );
+
+    for (const session of affected) {
+      this.sessionEvents.emit({
+        type: 'profile_changed',
+        accountId: session.accountId,
+        sessionId: session.sessionId,
+      });
+    }
   }
 
   private CleanAddress(value: unknown): UserAddress | null {
@@ -1471,6 +1910,16 @@ export class AuthService {
 
     const raw = value as Record<string, unknown>;
 
+    const email =
+      typeof raw.email === 'string' ? raw.email.trim().toLowerCase() : '';
+
+    if (
+      email &&
+      (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+    ) {
+      throw new BadRequestException('Enter a valid email address.');
+    }
+
     const website = cleanUrl(raw.website);
 
     if (raw.website && !website) {
@@ -1512,11 +1961,12 @@ export class AuthService {
       }
     }
 
-    if (!website && socials.length === 0) {
+    if (!email && !website && socials.length === 0) {
       return null;
     }
 
     return {
+      ...(email ? { email } : {}),
       website,
       socials,
     };
@@ -1548,61 +1998,5 @@ export class AuthService {
     }
 
     return privacy;
-  }
-
-  /*
-   * ============================================================
-   * SAVED ACCOUNTS
-   * ============================================================
-   */
-
-  /**
-   * Validate saved session tokens and return the
-   * accounts they belong to. Invalid/expired tokens
-   * and duplicates (same user) are dropped.
-   */
-  async ResolveSavedSessions(
-    tokens: string[],
-    activeToken?: string,
-  ): Promise<{
-    accounts: SavedAccountSummary[];
-    validTokens: string[];
-    tokenByUserId: Map<number, string>;
-  }> {
-    const accounts: SavedAccountSummary[] = [];
-    const validTokens: string[] = [];
-    const tokenByUserId = new Map<number, string>();
-
-    for (const token of tokens) {
-      const session = await this.findValidToken(token);
-
-      if (!session?.user) {
-        continue;
-      }
-
-      const user = session.user;
-
-      if (tokenByUserId.has(user.userId)) {
-        continue;
-      }
-
-      tokenByUserId.set(user.userId, token);
-      validTokens.push(token);
-
-      accounts.push({
-        userId: user.userId,
-        fullName: user.fullName,
-        email: user.email,
-        publicId: user.publicId,
-        isEmailVerified: user.isEmailVerified,
-        isActive: token === activeToken,
-      });
-    }
-
-    return {
-      accounts,
-      validTokens,
-      tokenByUserId,
-    };
   }
 }

@@ -196,7 +196,7 @@ const EmojiPicker: React.FC<EmojiPickerProps> = ({ onPick }) => {
           type="submit"
           disabled={!customValid}
           aria-label="React with custom emoji"
-          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md bg-[var(--accent-9)] text-white disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md bg-primary text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40"
         >
           {customValid ? (
             <span className="text-base leading-none">{custom.trim()}</span>

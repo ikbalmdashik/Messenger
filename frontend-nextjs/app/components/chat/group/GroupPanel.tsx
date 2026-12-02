@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 
 import axios from "axios";
 import Link from "next/link";
+import SettingsLink from "@/app/lib/settingsLink";
 import { toast } from "sonner";
 
 import {
@@ -48,15 +49,14 @@ import API_ENDPOINTS, {
   GroupDetails,
   GroupMember,
   GroupPermissions,
-  PermissionLevel,
 } from "@/app/routes/api";
 
 import { getErrorMessage } from "@/app/lib/apiError";
-import Routes from "@/app/routes/routes";
 import useConfirm, {
   changed,
   ConfirmOptions,
 } from "../../shared/useConfirm";
+import { DialogActions, DialogHeader } from "../../shared/DialogParts";
 
 import UserPicker, {
   PickedUser,
@@ -1123,12 +1123,12 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
           <Section icon={<Shield size={15} />} title="Who can…">
           <Flex direction="column" gap="2">
             {isAdmin ? (
-              <Link
-                href={`${Routes.Settings}?tab=groups`}
+              <SettingsLink
+                tab="groups"
                 className="text-xs text-[var(--accent-11)] hover:underline"
               >
                 Change in Settings → Groups (requires verification)
-              </Link>
+              </SettingsLink>
             ) : (
               <Text size="1" color="gray">
                 Only admins can change these settings.
@@ -1183,22 +1183,28 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
         open={confirmLeave}
         onOpenChange={setConfirmLeave}
       >
-        <AlertDialog.Content maxWidth="400px">
-          <AlertDialog.Title>Leave “{group.name}”?</AlertDialog.Title>
-
-          <AlertDialog.Description size="2">
-            You&apos;ll stop receiving messages from this group.
-            {mustPickAdmin &&
-              " You're the only admin, so choose who takes over before you leave."}
-          </AlertDialog.Description>
+        <AlertDialog.Content maxWidth="420px">
+          <DialogHeader
+            icon={LogOut}
+            tone="danger"
+            title={<>Leave “{group.name}”?</>}
+            description={
+              <>
+                You&apos;ll stop receiving messages from this group.
+                {mustPickAdmin &&
+                  " You're the only admin, so choose who takes over before you leave."}
+              </>
+            }
+          />
 
           {mustPickAdmin && (
-            <Flex direction="column" gap="1" mt="3">
-              <Text size="1" weight="medium" color="gray">
+            <Flex direction="column" gap="1" mt="5">
+              <Text size="2" weight="medium" className="px-3">
                 New admin
               </Text>
 
               <Select.Root
+                size="3"
                 value={newAdminId}
                 onValueChange={setNewAdminId}
               >
@@ -1217,13 +1223,7 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
             </Flex>
           )}
 
-          <Flex gap="3" mt="4" justify="end">
-            <AlertDialog.Cancel>
-              <Button variant="soft" color="gray">
-                Cancel
-              </Button>
-            </AlertDialog.Cancel>
-
+          <DialogActions>
             <Button
               color="red"
               onClick={leave}
@@ -1232,7 +1232,7 @@ const GroupPanel: React.FC<GroupPanelProps> = ({
             >
               {mustPickAdmin ? "Make admin & leave" : "Leave"}
             </Button>
-          </Flex>
+          </DialogActions>
         </AlertDialog.Content>
       </AlertDialog.Root>
     </Flex>

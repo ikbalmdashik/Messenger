@@ -5,16 +5,35 @@ import React, { useState } from "react";
 import axios from "axios";
 import { toast } from "sonner";
 
-import { Badge, Button, Separator } from "@radix-ui/themes";
+import { Badge, Flex } from "@radix-ui/themes";
 
-import { LogOut } from "lucide-react";
+import {
+  CircleDot,
+  EyeOff,
+  IdCard,
+  LogOut,
+  MessageSquareOff,
+  MessagesSquare,
+  MonitorX,
+  Power,
+  PowerOff,
+  RotateCcw,
+  ShieldCheck,
+  UserRound,
+  Users,
+} from "lucide-react";
 
 import API_ENDPOINTS, { MyProfile } from "@/app/routes/api";
 import { getErrorMessage } from "@/app/lib/apiError";
 import { logoutAndRedirect, signedOutRedirect } from "@/app/lib/session";
 
 import { ConfirmOptions } from "../shared/useConfirm";
-import { SettingRow, SettingsCard } from "./ui";
+import {
+  SettingsGroup,
+  SettingsItem,
+  SettingsPage,
+  useSubPage,
+} from "./ui";
 
 interface AccountSectionProps {
   profile: MyProfile;
@@ -24,7 +43,12 @@ interface AccountSectionProps {
   confirm: (options: ConfirmOptions) => Promise<boolean>;
 }
 
-type Busy = "logout" | "reset" | "activation" | "delete" | null;
+type Busy =
+  | "logout"
+  | "logoutAll"
+  | "reset"
+  | "activation"
+  | null;
 
 const AccountSection: React.FC<AccountSectionProps> = ({
   profile,
@@ -33,6 +57,7 @@ const AccountSection: React.FC<AccountSectionProps> = ({
   confirm,
 }) => {
   const [busy, setBusy] = useState<Busy>(null);
+  const { page, open, close } = useSubPage();
 
   /**
    * Confirm + verify, then run a sensitive request.
@@ -111,6 +136,7 @@ const AccountSection: React.FC<AccountSectionProps> = ({
 
         onProfileChange(response.data);
         toast.success("Your account was reset.");
+        close();
       },
       "Couldn't reset your account.",
     );
@@ -139,6 +165,7 @@ const AccountSection: React.FC<AccountSectionProps> = ({
 
             onProfileChange({ ...profile, isDeactivated: false });
             toast.success("Your profile is active again.");
+            close();
           },
           "Couldn't activate your profile.",
         )
@@ -171,120 +198,209 @@ const AccountSection: React.FC<AccountSectionProps> = ({
           "Couldn't deactivate your profile.",
         );
 
-  const deleteAccount = () =>
+  /** Sign out everywhere, this browser last. */
+  const logoutEverywhere = () =>
     run(
-      "delete",
+      "logoutAll",
       {
-        title: "Delete your account permanently?",
+        title: "Log out of all devices?",
         consequences: [
-          `${profile.fullName} (@${profile.publicId}) will be deleted.`,
-          "Your messages and group memberships are removed.",
-          "This can't be undone.",
+          "Every device signed in to this account is signed out, including this one.",
+          "You'll need to log in again everywhere.",
         ],
         confirmLabel: "Continue",
         danger: true,
       },
       async (verificationToken) => {
         await axios.post(
-          API_ENDPOINTS.DeleteMyAccount,
+          API_ENDPOINTS.RevokeOtherSessions,
           { verificationToken },
           { withCredentials: true },
         );
 
-        toast.success("Your account was deleted.");
-        signedOutRedirect();
+        await logoutAndRedirect();
       },
-      "Couldn't delete your account.",
+      "Couldn't log out of all devices.",
     );
 
-  return (
-    <>
-      <SettingsCard title="Session">
-        <SettingRow
-          label="Log out"
-          hint="Other accounts signed in on this browser stay signed in. You can pick one on the sign-in page."
+  const status = profile.isDeactivated ? "Deactivated" : "Active";
+
+  /* ----------------------------------------------------------
+     SUB-PAGES
+  ---------------------------------------------------------- */
+
+  if (page === "logout") {
+    return (
+      <SettingsPage title="Log out" onBack={close}>
+        <SettingsGroup
+          title="Where do you want to log out?"
+          footer={`Signed in as ${profile.email}. "All devices" signs out every session, including this one, and asks you to verify. Other accounts saved on this browser stay signed in.`}
         >
-          <Button
-            variant="soft"
-            color="gray"
-            onClick={logout}
+          <SettingsItem
+            icon={<LogOut size={16} />}
+            label="This device"
+            chevron={false}
             loading={busy === "logout"}
+            disabled={busy !== null}
+            onClick={logout}
+          />
+          <SettingsItem
+            icon={<MonitorX size={16} />}
+            label="All devices"
+            danger
+            chevron={false}
+            loading={busy === "logoutAll"}
+            disabled={busy !== null}
+            onClick={logoutEverywhere}
+          />
+        </SettingsGroup>
+      </SettingsPage>
+    );
+  }
+
+  if (page === "status") {
+    return (
+      <SettingsPage title="Profile status" onBack={close}>
+        <SettingsGroup title="Your profile right now">
+          <SettingsItem
+            icon={<CircleDot size={16} />}
+            label="Status"
+            value={
+              <Badge color={profile.isDeactivated ? "amber" : "green"} variant="soft">
+                {status}
+              </Badge>
+            }
+          />
+        </SettingsGroup>
+
+        {profile.isDeactivated ? (
+          <SettingsGroup
+            title="Come back?"
+            footer="Your profile shows in search and on profile pages again, and messaging works again. Asks you to verify."
           >
-            <LogOut size={15} />
-            Log out
-          </Button>
-        </SettingRow>
-      </SettingsCard>
-
-      <div className="h-4" />
-
-      <SettingsCard
-        title="Danger zone"
-        description="Each action shows what will change, then asks you to verify it's you."
-        danger
-      >
-        <SettingRow
-          label="Profile status"
-          hint={
-            profile.isDeactivated
-              ? "Your profile is hidden and you can't send messages."
-              : "Hide your profile and pause messaging."
-          }
-        >
-          {profile.isDeactivated ? (
-            <Button onClick={toggleActivation} loading={busy === "activation"}>
-              Activate
-            </Button>
-          ) : (
-            <Button
-              variant="soft"
-              color="red"
-              onClick={toggleActivation}
+            <SettingsItem
+              icon={<Power size={16} />}
+              label="Activate profile"
+              chevron={false}
               loading={busy === "activation"}
-            >
-              Deactivate
-            </Button>
-          )}
-        </SettingRow>
+              disabled={busy !== null}
+              onClick={toggleActivation}
+            />
+          </SettingsGroup>
+        ) : (
+          <>
+            <SettingsGroup title="What happens if you deactivate?">
+              <SettingsItem
+                icon={<EyeOff size={16} />}
+                label="Hidden from search and profiles"
+              />
+              <SettingsItem
+                icon={<MessageSquareOff size={16} />}
+                label="Messaging paused both ways"
+              />
+              <SettingsItem
+                icon={<LogOut size={16} />}
+                label="Signed out everywhere"
+              />
+            </SettingsGroup>
 
-        {profile.isDeactivated && (
-          <Badge color="amber" variant="soft" mb="2">
-            Deactivated
-          </Badge>
+            <SettingsGroup footer="Log in and choose Activate to come back. Nothing is deleted. Asks you to verify.">
+              <SettingsItem
+                icon={<PowerOff size={16} />}
+                label="Deactivate profile"
+                danger
+                chevron={false}
+                loading={busy === "activation"}
+                disabled={busy !== null}
+                onClick={toggleActivation}
+              />
+            </SettingsGroup>
+          </>
         )}
+      </SettingsPage>
+    );
+  }
 
-        <Separator size="4" />
+  if (page === "reset") {
+    return (
+      <SettingsPage title="Reset account" onBack={close}>
+        <SettingsGroup title="What's reset?">
+          <SettingsItem icon={<Users size={16} />} label="You leave every group" />
+          <SettingsItem
+            icon={<MessagesSquare size={16} />}
+            label="Chats are deleted for you"
+          />
+          <SettingsItem
+            icon={<IdCard size={16} />}
+            label="Contact, address and education cleared"
+          />
+          <SettingsItem
+            icon={<ShieldCheck size={16} />}
+            label="Blocks and settings back to defaults"
+          />
+        </SettingsGroup>
 
-        <SettingRow
-          label="Reset account"
-          hint="Leave all groups, delete all chats for you, clear profile details and blocks, restore default settings."
-        >
-          <Button
-            variant="soft"
-            color="red"
-            onClick={resetAccount}
+        <SettingsGroup title="What's kept?">
+          <SettingsItem
+            icon={<UserRound size={16} />}
+            label="Name, username, email, phone, password"
+          />
+        </SettingsGroup>
+
+        <SettingsGroup footer="Others keep their copies of your chats. Where you're the only admin, another member becomes admin. This can't be undone. Shows a summary, then asks you to verify.">
+          <SettingsItem
+            icon={<RotateCcw size={16} />}
+            label="Reset account"
+            danger
+            chevron={false}
             loading={busy === "reset"}
-          >
-            Reset account
-          </Button>
-        </SettingRow>
+            disabled={busy !== null}
+            onClick={() => void resetAccount()}
+          />
+        </SettingsGroup>
+      </SettingsPage>
+    );
+  }
 
-        <Separator size="4" />
+  /* ----------------------------------------------------------
+     MAIN LIST
+  ---------------------------------------------------------- */
 
-        <SettingRow
-          label="Delete account"
-          hint="Permanently deletes your account and messages."
-        >
-          <Button
-            color="red"
-            onClick={deleteAccount}
-            loading={busy === "delete"}
-          >
-            Delete account
-          </Button>
-        </SettingRow>
-      </SettingsCard>
-    </>
+  return (
+    <Flex direction="column" gap="5">
+      <SettingsGroup title="Session">
+        <SettingsItem
+          icon={<LogOut size={16} />}
+          label="Log out"
+          onClick={() => open("logout")}
+        />
+      </SettingsGroup>
+
+      <SettingsGroup title="Profile">
+        <SettingsItem
+          icon={profile.isDeactivated ? <PowerOff size={16} /> : <Power size={16} />}
+          label="Profile status"
+          value={
+            <Badge color={profile.isDeactivated ? "amber" : "green"} variant="soft">
+              {status}
+            </Badge>
+          }
+          onClick={() => open("status")}
+        />
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="Danger zone"
+        footer="Each action shows what will change, then asks you to verify it's you."
+      >
+        <SettingsItem
+          icon={<RotateCcw size={16} />}
+          label="Reset account"
+          danger
+          onClick={() => open("reset")}
+        />
+      </SettingsGroup>
+    </Flex>
   );
 };
 

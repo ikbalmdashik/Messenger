@@ -1,12 +1,23 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, BadRequestException, Query, Res, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  ForbiddenException,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
+import { CookieOptions, Request, Response } from 'express';
+
 import { AuthService, ValidateLinkOptions } from './auth.service';
-import { CreateUserDto, LoginDto } from './dto/create-auth.dto';
-import { AuthLinkAction, MailService } from 'src/mailer/mail.service';
-import { Request, Response } from 'express';
+import { AccountService } from './account.service';
+import { LoginDto } from './dto/create-auth.dto';
 import { ResetPasswordDto } from './dto/update-auth.dto';
-import { JwtService } from '@nestjs/jwt';
 import { JwtAuthGuard } from './auth.guard';
-import { CookieOptions } from 'express';
+import { AuthenticatedRequest } from './interfaces/authenticated-request.interface';
+import { AuthLinkAction, MailService } from 'src/mailer/mail.service';
 
 /**
  * Same attributes for setting and clearing,
@@ -21,59 +32,6 @@ const AUTH_COOKIE_OPTIONS: CookieOptions = {
 
 const ACCESS_TOKEN_MAX_AGE = 1 * 24 * 60 * 60 * 1000;
 
-/**
- * HTTP-only list of session tokens for every
- * account signed in on this browser.
- */
-const SAVED_SESSIONS_COOKIE = 'saved_sessions';
-const SAVED_SESSIONS_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
-const MAX_SAVED_ACCOUNTS = 5;
-
-const readSavedTokens = (request: Request): string[] => {
-  const raw = request.cookies?.[SAVED_SESSIONS_COOKIE];
-
-  if (!raw || typeof raw !== 'string') {
-    return [];
-  }
-
-  try {
-    const parsed = JSON.parse(raw);
-
-    return Array.isArray(parsed)
-      ? parsed.filter(
-          (token): token is string =>
-            typeof token === 'string' && token.length > 0,
-        )
-      : [];
-  } catch {
-    return [];
-  }
-};
-
-const writeSavedTokens = (response: Response, tokens: string[]) => {
-  const unique = [...new Set(tokens)].slice(0, MAX_SAVED_ACCOUNTS);
-
-  if (unique.length === 0) {
-    response.clearCookie(SAVED_SESSIONS_COOKIE, AUTH_COOKIE_OPTIONS);
-    return;
-  }
-
-  response.cookie(SAVED_SESSIONS_COOKIE, JSON.stringify(unique), {
-    ...AUTH_COOKIE_OPTIONS,
-    maxAge: SAVED_SESSIONS_MAX_AGE,
-  });
-};
-
-/**
- * Accounts that logged in on this browser, kept
- * after logout so the login page can list them.
- * Signed, so the list can't be edited to reveal
- * other users.
- */
-const REMEMBERED_COOKIE = 'remembered_accounts';
-const REMEMBERED_MAX_AGE = 180 * 24 * 60 * 60 * 1000;
-const MAX_REMEMBERED = 10;
-
 const setAccessToken = (response: Response, token: string) => {
   response.cookie('access_token', token, {
     ...AUTH_COOKIE_OPTIONS,
@@ -81,128 +39,110 @@ const setAccessToken = (response: Response, token: string) => {
   });
 };
 
+const clientInfo = (request: Request) => {
+  const forwarded = request.headers['x-forwarded-for'];
+
+  return {
+    userAgent: request.headers['user-agent'],
+    ipAddress:
+      (Array.isArray(forwarded) ? forwarded[0] : forwarded)
+        ?.split(',')[0]
+        ?.trim() || request.ip,
+  };
+};
+
+/** The chat profile in use; endpoints about a profile need one. */
+const profileId = (request: AuthenticatedRequest) => {
+  const userId = Number(request.user?.userId);
+
+  if (!Number.isInteger(userId) || userId <= 0) {
+    throw new ForbiddenException('Create a chat profile first.');
+  }
+
+  return userId;
+};
+
+const accountId = (request: AuthenticatedRequest) => Number(request.user.accountId);
+
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService, private readonly mailService: MailService, private readonly jwtService: JwtService) { }
+  constructor(
+    private readonly authService: AuthService,
+    private readonly accountService: AccountService,
+    private readonly mailService: MailService,
+  ) {}
 
-  private readRemembered(request: Request): number[] {
-    const raw = request.cookies?.[REMEMBERED_COOKIE];
+  /* ==========================================================
+     SIGN IN / CREATE ACCOUNT (public)
+  ========================================================== */
 
-    if (!raw || typeof raw !== 'string') {
-      return [];
-    }
-
-    try {
-      const payload = this.jwtService.verify<{ ids?: unknown }>(raw, {
-        secret: process.env.JWT_SECRET,
-      });
-
-      return Array.isArray(payload.ids)
-        ? payload.ids
-            .map(Number)
-            .filter((id) => Number.isInteger(id) && id > 0)
-        : [];
-    } catch {
-      return [];
-    }
+  /** Login page, step 1: is there an account for this email? */
+  @Post('/lookupEmail')
+  lookupEmail(@Body('email') email: unknown) {
+    return this.accountService.LookupEmail(email);
   }
 
-  private writeRemembered(response: Response, ids: number[]) {
-    const unique = [...new Set(ids)].slice(0, MAX_REMEMBERED);
+  /** "Create account": email a link to set a password. */
+  @Post('/requestSetup')
+  requestSetup(@Body('email') email: unknown) {
+    return this.accountService.RequestSetup(email);
+  }
 
-    if (unique.length === 0) {
-      response.clearCookie(REMEMBERED_COOKIE, AUTH_COOKIE_OPTIONS);
-      return;
-    }
+  @Post('/setupInfo')
+  setupInfo(@Body('token') token: unknown) {
+    return this.accountService.GetSetupInfo(token);
+  }
 
-    const value = this.jwtService.sign(
-      { ids: unique },
-      { secret: process.env.JWT_SECRET, expiresIn: '180d' },
+  /** Set the password from the setup link; signs in. */
+  @Post('/completeSetup')
+  async completeSetup(
+    @Body('token') token: unknown,
+    @Body('password') password: unknown,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.accountService.CompleteSetup(
+      token,
+      password,
+      clientInfo(request),
     );
 
-    response.cookie(REMEMBERED_COOKIE, value, {
-      ...AUTH_COOKIE_OPTIONS,
-      maxAge: REMEMBERED_MAX_AGE,
-    });
+    setAccessToken(response, result.access_token);
+
+    return { needsProfile: result.needsProfile, userId: result.userId };
   }
 
-  @Post("/createUser")
-  async CreateUser(@Body() createUserDto: CreateUserDto) {
-    return await this.authService.CreateUser(createUserDto);
+  /** Password or emailed code -> one-time step token. */
+  @Post('/validateUser')
+  validateUser(@Body() loginDto: LoginDto) {
+    return this.authService.validateUser(loginDto);
   }
 
-  @Post("/isEmailExist")
-  async isEmialExist(@Body() email: { email: string }) {
-    return await this.authService.IsEmailExist(email.email);
-  }
-
-  @Post("/validateUser")
-  async validateUser(@Body() loginDto: LoginDto) {
-    return await this.authService.validateUser(loginDto);
-  }
-
-  // @Post("/login")
-  // async login(@Body('token') token: string) {
-  //   return await this.authService.validateTokenAndLogin(token);
-  // }
-
-
+  /** Step token -> session cookie. */
   @Post('/login')
   async login(
     @Body('token') token: string,
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
-    // 1. Validate token and get user details
-    const forwarded = request.headers['x-forwarded-for'];
+    // A previous session in this browser ends here.
+    const previous = request.cookies?.access_token;
 
-    const result = await this.authService.validateTokenAndLogin(token, {
-      userAgent: request.headers['user-agent'],
-      ipAddress:
-        (Array.isArray(forwarded) ? forwarded[0] : forwarded)
-          ?.split(',')[0]
-          ?.trim() || request.ip,
-    });
+    const result = await this.authService.validateTokenAndLogin(
+      token,
+      clientInfo(request),
+    );
 
-    if (!result || !result.userId) {
-      throw new UnauthorizedException('Invalid token');
+    if (previous) {
+      await this.authService.logout(previous).catch(() => undefined);
     }
 
-    // 2. Make the new session the active one
     setAccessToken(response, result.access_token);
 
-    // 3. Remember it (and the previously active session,
-    //    if any) so the user can switch between accounts.
-    const previousToken = request.cookies?.access_token;
-
-    const { validTokens } =
-      await this.authService.ResolveSavedSessions([
-        result.access_token,
-        ...(previousToken ? [previousToken] : []),
-        ...readSavedTokens(request),
-      ]);
-
-    writeSavedTokens(response, validTokens);
-
-    this.writeRemembered(response, [
-      result.userId,
-      ...this.readRemembered(request),
-    ]);
-
-    return {
-      user: result.userId,
-      access_token: result.access_token
-    };
+    return { needsProfile: result.needsProfile, userId: result.userId };
   }
 
-  /**
-   * Log out the active account. Other saved accounts
-   * stay signed in, but none becomes active: the user
-   * picks one on the login page.
-   *
-   * Not guarded, so an already-expired session can
-   * still be cleared from the browser.
-   */
+  /** Not guarded, so an expired session can still be cleared. */
   @Post('/logout')
   async logout(
     @Req() request: Request,
@@ -214,153 +154,264 @@ export class AuthController {
       await this.authService.logout(token);
     }
 
-    const { validTokens } = await this.authService.ResolveSavedSessions(
-      readSavedTokens(request).filter((saved) => saved !== token),
-    );
-
-    writeSavedTokens(response, validTokens);
     response.clearCookie('access_token', AUTH_COOKIE_OPTIONS);
 
     return {
       success: true,
       message: token ? 'Logged out successfully' : 'Already logged out',
-      switchedTo: null,
     };
   }
 
-  /**
-   * Accounts signed in on this browser.
-   */
-  @Post('/savedAccounts')
-  async savedAccounts(
-    @Req() request: Request,
-    @Res({ passthrough: true }) response: Response,
-  ) {
-    const activeToken = request.cookies?.access_token;
-
-    const savedTokens = readSavedTokens(request);
-
-    const { accounts, validTokens } =
-      await this.authService.ResolveSavedSessions(
-        [
-          ...(activeToken ? [activeToken] : []),
-          ...savedTokens,
-        ],
-        activeToken,
-      );
-
-    // Drop expired sessions from the cookie.
-    if (validTokens.join() !== savedTokens.join()) {
-      writeSavedTokens(response, validTokens);
-    }
-
-    const signedInIds = new Set(accounts.map((account) => account.userId));
-
-    const remembered = await this.authService.ResolveRememberedAccounts([
-      ...new Set(this.readRemembered(request)),
-    ]);
-
-    // Signed-in accounts first, then ones that need a password.
-    const all = [
-      ...accounts.map((account) => ({ ...account, isSignedIn: true })),
-      ...remembered
-        .filter((user) => !signedInIds.has(user.userId))
-        .map((user) => ({
-          userId: user.userId,
-          fullName: user.fullName,
-          email: user.email,
-          publicId: user.publicId,
-          isEmailVerified: user.isEmailVerified,
-          isActive: false,
-          isSignedIn: false,
-        })),
-    ];
-
-    this.writeRemembered(
-      response,
-      all.map((account) => account.userId),
-    );
-
-    return { accounts: all };
+  @Post('/sendEmailVerifyLink')
+  sendEmailVerifyLink(@Body('email') email: string) {
+    return this.mailService.Send_Link(email, AuthLinkAction.VERIFY_EMAIL);
   }
 
-  /**
-   * Make a saved account the active one.
-   */
-  @Post('/switchAccount')
-  async switchAccount(
-    @Body('userId') userId: number,
-    @Req() request: Request,
-    @Res({ passthrough: true }) response: Response,
-  ) {
-    const activeToken = request.cookies?.access_token;
-
-    const { tokenByUserId, validTokens } =
-      await this.authService.ResolveSavedSessions([
-        ...(activeToken ? [activeToken] : []),
-        ...readSavedTokens(request),
-      ]);
-
-    const token = tokenByUserId.get(Number(userId));
-
-    if (!token) {
-      writeSavedTokens(response, validTokens);
-
-      throw new UnauthorizedException(
-        'That account is no longer signed in. Please log in again.',
-      );
-    }
-
-    setAccessToken(response, token);
-    writeSavedTokens(response, validTokens);
-
-    return { success: true, userId: Number(userId) };
+  @Post('/sendPasswordResetLink')
+  sendPasswordResetLink(@Body('email') email: string) {
+    return this.mailService.Send_Link(email, AuthLinkAction.RESET_PASSWORD);
   }
 
-  /**
-   * Sign a saved (non-active) account out of this browser.
-   */
-  @Post('/removeSavedAccount')
-  async removeSavedAccount(
-    @Body('userId') userId: number,
-    @Req() request: Request,
-    @Res({ passthrough: true }) response: Response,
-  ) {
-    const activeToken = request.cookies?.access_token;
+  @Post('/sendOtp')
+  sendOtp(@Body('email') email: string) {
+    return this.mailService.send_otp(email, AuthLinkAction.VERIFY_OTP);
+  }
 
-    const { tokenByUserId, validTokens } =
-      await this.authService.ResolveSavedSessions([
-        ...(activeToken ? [activeToken] : []),
-        ...readSavedTokens(request),
-      ]);
+  /** What an emailed link is for (does not use it). */
+  @Post('/linkInfo')
+  linkInfo(@Body('token') token: unknown) {
+    return this.authService.LinkInfo(token);
+  }
 
-    const token = tokenByUserId.get(Number(userId));
+  /** Links from emails: confirm email, reset password, new email. */
+  @Post('/validateLink')
+  validateLink(@Body() option: ValidateLinkOptions) {
+    if (!option?.token) {
+      throw new BadRequestException('Token is required');
+    }
+
+    return this.authService.validateLink(option);
+  }
+
+  /** Forgot password (after the emailed code). */
+  @Post('/resetPassword')
+  resetPassword(@Body() dto: ResetPasswordDto) {
+    if (!dto?.token || !dto?.newPassword) {
+      throw new BadRequestException('Token and password are required.');
+    }
+
+    return this.authService.change_password(dto.token, dto.newPassword);
+  }
+
+  /* ==========================================================
+     WHO IS SIGNED IN
+  ========================================================== */
+
+  @UseGuards(JwtAuthGuard)
+  @Post('/getUserByToken')
+  getUserByToken(@Req() request: Request) {
+    const token = request.cookies?.access_token;
 
     if (!token) {
-      writeSavedTokens(response, validTokens);
-      return { success: true };
+      throw new UnauthorizedException('Authentication cookie not found');
     }
 
-    if (token === activeToken) {
-      throw new BadRequestException(
-        'Use log out to remove the active account.',
-      );
-    }
+    return this.authService.getUserByToken(token);
+  }
 
-    await this.authService.logout(token);
+  /* ==========================================================
+     MAIL ACCOUNT (email, password, devices)
+  ========================================================== */
 
-    writeSavedTokens(
-      response,
-      validTokens.filter((saved) => saved !== token),
-    );
-
-    return { success: true };
+  @UseGuards(JwtAuthGuard)
+  @Post('/account')
+  account(@Req() request: AuthenticatedRequest) {
+    return this.accountService.GetAccount(accountId(request));
   }
 
   @UseGuards(JwtAuthGuard)
+  @Post('/account/changeEmail')
+  changeEmail(
+    @Req() request: AuthenticatedRequest,
+    @Body('newEmail') newEmail: unknown,
+    @Body('verificationToken') verificationToken: unknown,
+  ) {
+    return this.accountService.RequestEmailChange(
+      accountId(request),
+      newEmail,
+      verificationToken,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('/account/changePassword')
+  changePassword(
+    @Req() request: AuthenticatedRequest,
+    @Body('verificationToken') verificationToken: unknown,
+    @Body('newPassword') newPassword: unknown,
+  ) {
+    return this.accountService.ChangePassword(
+      accountId(request),
+      verificationToken,
+      newPassword,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('/sessions')
+  sessions(@Req() request: AuthenticatedRequest) {
+    return this.authService.ListSessions(
+      accountId(request),
+      request.cookies?.access_token,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('/sessions/revoke')
+  revokeSession(
+    @Req() request: AuthenticatedRequest,
+    @Body('sessionId') sessionId: number,
+    @Body('verificationToken') verificationToken: unknown,
+  ) {
+    return this.authService.RevokeSession(
+      accountId(request),
+      Number(sessionId),
+      verificationToken,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('/sessions/revokeOthers')
+  revokeOtherSessions(
+    @Req() request: AuthenticatedRequest,
+    @Body('verificationToken') verificationToken: unknown,
+  ) {
+    return this.authService.RevokeOtherSessions(
+      accountId(request),
+      request.cookies?.access_token,
+      verificationToken,
+    );
+  }
+
+  /* ==========================================================
+     CHAT PROFILES
+  ========================================================== */
+
+  @UseGuards(JwtAuthGuard)
+  @Post('/profiles')
+  profiles(@Req() request: AuthenticatedRequest) {
+    return this.accountService.ListProfiles(
+      accountId(request),
+      request.user.userId ?? null,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('/profiles/create')
+  createProfile(
+    @Req() request: AuthenticatedRequest,
+    @Body()
+    body: { fullName?: unknown; username?: unknown; verificationToken?: unknown },
+  ) {
+    return this.accountService.CreateProfile(
+      accountId(request),
+      request.user.sessionId,
+      body,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('/profiles/switch')
+  switchProfile(
+    @Req() request: AuthenticatedRequest,
+    @Body('userId') userId: unknown,
+  ) {
+    return this.accountService.SwitchProfile(
+      accountId(request),
+      request.user.sessionId,
+      userId,
+    );
+  }
+
+  /** Get a one-time code to move a profile to another account. */
+  @UseGuards(JwtAuthGuard)
+  @Post('/profiles/transfer/start')
+  startTransfer(
+    @Req() request: AuthenticatedRequest,
+    @Body('userId') userId: unknown,
+    @Body('verificationToken') verificationToken: unknown,
+  ) {
+    return this.accountService.StartTransfer(
+      accountId(request),
+      userId,
+      verificationToken,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('/profiles/transfer/cancel')
+  cancelTransfer(
+    @Req() request: AuthenticatedRequest,
+    @Body('userId') userId: unknown,
+  ) {
+    return this.accountService.CancelTransfer(accountId(request), userId);
+  }
+
+  /** Enter a code from another account: that profile moves here. */
+  @UseGuards(JwtAuthGuard)
+  @Post('/profiles/transfer/claim')
+  claimTransfer(
+    @Req() request: AuthenticatedRequest,
+    @Body('code') code: unknown,
+  ) {
+    return this.accountService.ClaimTransfer(
+      accountId(request),
+      request.user.sessionId,
+      code,
+    );
+  }
+
+  /* ==========================================================
+     USERNAME
+  ========================================================== */
+
+  @UseGuards(JwtAuthGuard)
+  @Post('/username/check')
+  checkUsername(
+    @Req() request: AuthenticatedRequest,
+    @Body('username') username: unknown,
+  ) {
+    return this.accountService.CheckUsername(username, request.user.userId);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('/username/suggest')
+  suggestUsername(@Body('seed') seed: unknown) {
+    return this.accountService.SuggestUsername(seed);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('/username/update')
+  updateUsername(
+    @Req() request: AuthenticatedRequest,
+    @Body('username') username: unknown,
+    @Body('verificationToken') verificationToken: unknown,
+  ) {
+    return this.accountService.UpdateUsername(
+      profileId(request),
+      username,
+      verificationToken,
+    );
+  }
+
+  /* ==========================================================
+     THE CHAT PROFILE IN USE
+  ========================================================== */
+
+  @UseGuards(JwtAuthGuard)
   @Post('/myProfile')
-  async myProfile(@Req() request: Request & { user: { userId: number } }) {
-    return this.authService.GetMyProfile(request.user.userId);
+  myProfile(@Req() request: AuthenticatedRequest) {
+    return this.authService.GetMyProfile(profileId(request));
   }
 
   /**
@@ -369,8 +420,8 @@ export class AuthController {
    */
   @UseGuards(JwtAuthGuard)
   @Post('/updateMyProfile')
-  async updateMyProfile(
-    @Req() request: Request & { user: { userId: number } },
+  updateMyProfile(
+    @Req() request: AuthenticatedRequest,
     @Body()
     body: {
       verificationToken?: unknown;
@@ -382,7 +433,7 @@ export class AuthController {
       privacy?: unknown;
     },
   ) {
-    return this.authService.UpdateMyProfile(request.user.userId, {
+    return this.authService.UpdateMyProfile(profileId(request), {
       verificationToken: body?.verificationToken,
       fullName: body?.fullName,
       phone: body?.phone,
@@ -393,157 +444,70 @@ export class AuthController {
     });
   }
 
-  /**
-   * Remove the current session from this browser's
-   * cookies after the account stops being usable.
-   */
-  private async signOutHere(request: Request, response: Response) {
-    const token = request.cookies?.access_token;
-
-    const { validTokens } = await this.authService.ResolveSavedSessions(
-      readSavedTokens(request).filter((saved) => saved !== token),
-    );
-
-    writeSavedTokens(response, validTokens);
-    response.clearCookie('access_token', AUTH_COOKIE_OPTIONS);
-  }
-
-  /**
-   * Remove an account from this browser entirely:
-   * signs it out (if signed in) and forgets it.
-   */
-  @Post('/forgetAccount')
-  async forgetAccount(
-    @Body('userId') userId: number,
-    @Req() request: Request,
-    @Res({ passthrough: true }) response: Response,
-  ) {
-    const target = Number(userId);
-    const activeToken = request.cookies?.access_token;
-
-    const { tokenByUserId, validTokens } =
-      await this.authService.ResolveSavedSessions([
-        ...(activeToken ? [activeToken] : []),
-        ...readSavedTokens(request),
-      ]);
-
-    const token = tokenByUserId.get(target);
-
-    if (token && token === activeToken) {
-      throw new BadRequestException(
-        'Log out of this account before removing it.',
-      );
-    }
-
-    if (token) {
-      await this.authService.logout(token);
-    }
-
-    writeSavedTokens(
-      response,
-      validTokens.filter((saved) => saved !== token),
-    );
-
-    this.writeRemembered(
-      response,
-      this.readRemembered(request).filter((id) => id !== target),
-    );
-
-    return { success: true };
-  }
-
   @UseGuards(JwtAuthGuard)
   @Post('/reactivateMyAccount')
-  async reactivateMyAccount(
-    @Req() request: Request & { user: { userId: number } },
+  reactivateMyAccount(
+    @Req() request: AuthenticatedRequest,
     @Body('verificationToken') verificationToken: unknown,
   ) {
     return this.authService.ReactivateMyAccount(
-      request.user.userId,
+      profileId(request),
       verificationToken,
     );
   }
 
+  /**
+   * Deletes a chat profile of this mail account: the
+   * one in `userId`, else the one in use. The mail
+   * account stays.
+   */
   @UseGuards(JwtAuthGuard)
   @Post('/deleteMyAccount')
-  async deleteMyAccount(
-    @Req() request: Request & { user: { userId: number } },
+  deleteMyAccount(
+    @Req() request: AuthenticatedRequest,
     @Body('verificationToken') verificationToken: unknown,
-    @Res({ passthrough: true }) response: Response,
+    @Body('userId') userId: unknown,
   ) {
-    const result = await this.authService.DeleteMyAccount(
-      request.user.userId,
+    const target =
+      userId === undefined || userId === null
+        ? profileId(request)
+        : Number(userId);
+
+    return this.authService.DeleteMyAccount(
+      accountId(request),
+      target,
       verificationToken,
     );
-
-    await this.signOutHere(request, response);
-
-    return result;
   }
 
+  /** Deactivating signs out the browsers using this profile. */
   @UseGuards(JwtAuthGuard)
   @Post('/deactivateMyAccount')
   async deactivateMyAccount(
-    @Req() request: Request & { user: { userId: number } },
+    @Req() request: AuthenticatedRequest,
     @Body('verificationToken') verificationToken: unknown,
     @Res({ passthrough: true }) response: Response,
   ) {
     const result = await this.authService.DeactivateMyAccount(
-      request.user.userId,
+      profileId(request),
       verificationToken,
     );
 
-    await this.signOutHere(request, response);
+    response.clearCookie('access_token', AUTH_COOKIE_OPTIONS);
 
     return result;
   }
 
   @UseGuards(JwtAuthGuard)
-  @Post('/sessions')
-  async sessions(@Req() request: Request & { user: { userId: number } }) {
-    return this.authService.ListSessions(
-      request.user.userId,
-      request.cookies?.access_token,
-    );
-  }
-
-  @UseGuards(JwtAuthGuard)
-  @Post('/sessions/revoke')
-  async revokeSession(
-    @Req() request: Request & { user: { userId: number } },
-    @Body('sessionId') sessionId: number,
-    @Body('verificationToken') verificationToken: unknown,
-  ) {
-    return this.authService.RevokeSession(
-      request.user.userId,
-      Number(sessionId),
-      verificationToken,
-    );
-  }
-
-  @UseGuards(JwtAuthGuard)
-  @Post('/sessions/revokeOthers')
-  async revokeOtherSessions(
-    @Req() request: Request & { user: { userId: number } },
-    @Body('verificationToken') verificationToken: unknown,
-  ) {
-    return this.authService.RevokeOtherSessions(
-      request.user.userId,
-      request.cookies?.access_token,
-      verificationToken,
-    );
-  }
-
-  @UseGuards(JwtAuthGuard)
   @Post('/groupSettings')
-  async groupSettings(@Req() request: Request & { user: { userId: number } }) {
-    return this.authService.GetGroupSettings(request.user.userId);
+  groupSettings(@Req() request: AuthenticatedRequest) {
+    return this.authService.GetGroupSettings(profileId(request));
   }
 
   @UseGuards(JwtAuthGuard)
   @Post('/updateGroupSettings')
-  async updateGroupSettings(
-    @Req() request: Request & { user: { userId: number } },
+  updateGroupSettings(
+    @Req() request: AuthenticatedRequest,
     @Body()
     body: {
       verificationToken?: unknown;
@@ -551,67 +515,19 @@ export class AuthController {
       whoCanAddMe?: unknown;
     },
   ) {
-    return this.authService.UpdateGroupSettings(request.user.userId, {
+    return this.authService.UpdateGroupSettings(profileId(request), {
       verificationToken: body?.verificationToken,
       defaults: body?.defaults,
       whoCanAddMe: body?.whoCanAddMe,
     });
   }
 
-  @Post('/sendEmailVerifyLink')
-  async sendEmailVerifyLink(@Body('email') email: string) {
-    return await this.mailService.Send_Link(email, AuthLinkAction.VERIFY_EMAIL);
-  }
-
-  @Post('/sendPasswordResetLink')
-  async sendPasswordResetLink(@Body('email') email: string) {
-    return await this.mailService.Send_Link(email, AuthLinkAction.RESET_PASSWORD);
-  }
-
-  @Post('/sendOtp')
-  async sendOtp(@Body('email') email: string) {
-    return await this.mailService.send_otp(email, AuthLinkAction.VERIFY_OTP);
-  }
-
-  @Post('/validateLink')
-  async validateLink(@Body() option: ValidateLinkOptions) {
-    if (!option.token) {
-      throw new BadRequestException('Token is required');
-    }
-    const result = await this.authService.validateLink(option);
-    return result;
-  }
-
-  @Post('/resetPassword')
-  async resetPassword(@Body() dto: ResetPasswordDto) {
-    const { token, newPassword } = dto;
-
-    if (!token || !newPassword) {
-      throw new BadRequestException('Token and password are required.');
-    }
-
-    // Call your service to validate token and update password
-    const result = await this.authService.change_password(token, newPassword);
-
-    return result; // { success: true }
-  }
-
-  @UseGuards(JwtAuthGuard)
-  @Post('/getUserByToken')
-  async getUserByToken(@Req() req: Request) {
-    const token = req.cookies?.access_token;
-
-    if (!token) {
-      throw new UnauthorizedException('Authentication cookie not found');
-    }
-
-    return await this.authService.getUserByToken(token);
-  }
+  /* ==========================================================
+     PUBLIC PROFILES / SEARCH
+  ========================================================== */
 
   @Post('/searchByPublicId')
-  async searchUsers(
-    @Body('publicId') publicId: string,
-  ) {
+  searchUsers(@Body('publicId') publicId: string) {
     return this.authService.searchByPublicId(publicId);
   }
 

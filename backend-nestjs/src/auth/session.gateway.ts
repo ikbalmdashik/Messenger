@@ -13,18 +13,13 @@ import { SessionEvent, SessionEventsService } from './session-events.service';
 /**
  * Rooms
  *
- *   session:{id}  sockets whose ACTIVE account is
- *                 that session -> sign out at once.
- *   saved:{id}    sockets of browsers that keep the
- *                 session as a saved (non-active)
- *                 account -> refresh their list.
- *   user:{id}     sockets whose active account is
- *                 that user -> refresh "Where you're
- *                 logged in".
+ *   session:{id}  sockets of that session -> sign out
+ *                 at once / reload on profile change.
+ *   account:{id}  sockets of that mail account ->
+ *                 refresh "Where you're logged in".
  */
 const SESSION_ROOM = (id: number) => `session:${id}`;
-const SAVED_ROOM = (id: number) => `saved:${id}`;
-const USER_ROOM = (id: number) => `user:${id}`;
+const ACCOUNT_ROOM = (id: number) => `account:${id}`;
 
 const readCookie = (header: string | undefined, name: string) => {
   if (!header) {
@@ -48,27 +43,6 @@ const readCookie = (header: string | undefined, name: string) => {
   }
 
   return null;
-};
-
-const readSavedTokens = (header: string | undefined): string[] => {
-  const raw = readCookie(header, 'saved_sessions');
-
-  if (!raw) {
-    return [];
-  }
-
-  try {
-    const parsed = JSON.parse(raw);
-
-    return Array.isArray(parsed)
-      ? parsed.filter(
-          (token): token is string =>
-            typeof token === 'string' && token.length > 0,
-        )
-      : [];
-  } catch {
-    return [];
-  }
 };
 
 /**
@@ -104,33 +78,22 @@ export class SessionGateway
 
   async handleConnection(socket: Socket) {
     try {
-      const cookieHeader = socket.handshake.headers.cookie;
-      const activeToken = readCookie(cookieHeader, 'access_token');
+      const token = readCookie(socket.handshake.headers.cookie, 'access_token');
 
-      if (activeToken) {
-        const session = await this.authService.findValidToken(activeToken);
-
-        if (session) {
-          await socket.join([
-            SESSION_ROOM(session.sessionId),
-            USER_ROOM(session.userId),
-          ]);
-        } else {
-          // Revoked while this page was closed.
-          socket.emit('session_revoked', { sessionId: null });
-        }
+      if (!token) {
+        return;
       }
 
-      for (const token of readSavedTokens(cookieHeader)) {
-        if (token === activeToken) {
-          continue;
-        }
+      const session = await this.authService.findValidToken(token);
 
-        const session = await this.authService.findValidToken(token);
-
-        if (session) {
-          await socket.join(SAVED_ROOM(session.sessionId));
-        }
+      if (session) {
+        await socket.join([
+          SESSION_ROOM(session.sessionId),
+          ACCOUNT_ROOM(session.accountId),
+        ]);
+      } else {
+        // Revoked while this page was closed.
+        socket.emit('session_revoked', { sessionId: null });
       }
     } catch (error) {
       console.error('Session socket setup failed:', error);
@@ -147,17 +110,16 @@ export class SessionGateway
       this.server
         .to(SESSION_ROOM(event.sessionId))
         .emit('session_revoked', { sessionId: event.sessionId });
+    }
 
+    if (event.type === 'profile_changed') {
       this.server
-        .to(SAVED_ROOM(event.sessionId))
-        .emit('saved_session_revoked', {
-          sessionId: event.sessionId,
-          userId: event.userId,
-        });
+        .to(SESSION_ROOM(event.sessionId))
+        .emit('profile_changed', { sessionId: event.sessionId });
     }
 
     this.server
-      .to(USER_ROOM(event.userId))
-      .emit('sessions_changed', { userId: event.userId });
+      .to(ACCOUNT_ROOM(event.accountId))
+      .emit('sessions_changed', { accountId: event.accountId });
   }
 }

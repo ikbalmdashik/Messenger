@@ -2,11 +2,13 @@
 
 import React, { useEffect, useState } from "react";
 
-import { AlertDialog, Button, Flex, Text } from "@radix-ui/themes";
+import { AlertDialog, Button, Text } from "@radix-ui/themes";
 
 import { Clock, Infinity as InfinityIcon, TimerOff } from "lucide-react";
 
 import { SUSPENSION_OPTIONS } from "@/app/lib/suspension";
+
+import { DialogActions, DialogHeader } from "../../shared/DialogParts";
 
 interface SuspendDialogProps {
   open: boolean;
@@ -49,19 +51,18 @@ const SuspendDialog: React.FC<SuspendDialogProps> = ({
   return (
     <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
       <AlertDialog.Content maxWidth="420px">
-        <AlertDialog.Title>
-          <Flex align="center" gap="2">
-            <TimerOff size={18} className="text-amber-500" />
-            Suspend {targetLabel}?
-          </Flex>
-        </AlertDialog.Title>
+        <DialogHeader
+          icon={TimerOff}
+          tone="warning"
+          closeDisabled={busy}
+          title={<>Suspend {targetLabel}?</>}
+          description={
+            description ??
+            "They can still read the chat but can't send messages until the suspension ends or you lift it."
+          }
+        />
 
-        <AlertDialog.Description size="2" color="gray">
-          {description ??
-            "They can still read the chat but can't send messages until the suspension ends or you lift it."}
-        </AlertDialog.Description>
-
-        <Text as="div" size="1" weight="medium" color="gray" mt="4" mb="2">
+        <Text as="div" size="2" weight="medium" mt="5" mb="1">
           Duration
         </Text>
 
@@ -76,8 +77,8 @@ const SuspendDialog: React.FC<SuspendDialogProps> = ({
                 onClick={() => setChoice(index)}
                 aria-pressed={active}
                 className={`
-                  flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-2
-                  text-left text-sm transition-colors
+                  flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5
+                  text-center text-sm transition-colors
                   ${
                     active
                       ? "border-[var(--accent-8)] bg-[var(--accent-a3)] text-[var(--accent-11)]"
@@ -97,13 +98,7 @@ const SuspendDialog: React.FC<SuspendDialogProps> = ({
           })}
         </div>
 
-        <Flex gap="3" mt="5" justify="end">
-          <AlertDialog.Cancel>
-            <Button variant="soft" color="gray" disabled={busy}>
-              Cancel
-            </Button>
-          </AlertDialog.Cancel>
-
+        <DialogActions>
           <Button
             color="amber"
             loading={busy}
@@ -113,7 +108,7 @@ const SuspendDialog: React.FC<SuspendDialogProps> = ({
             Suspend
             {selected.minutes === null ? "" : ` for ${selected.label}`}
           </Button>
-        </Flex>
+        </DialogActions>
       </AlertDialog.Content>
     </AlertDialog.Root>
   );

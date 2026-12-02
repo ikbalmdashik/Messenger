@@ -5,14 +5,20 @@ import React, { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import { toast } from "sonner";
 
-import { Badge, Box, Button, Flex, Separator, Text } from "@radix-ui/themes";
+import { Badge, Flex } from "@radix-ui/themes";
 
-import { Monitor, Smartphone } from "lucide-react";
+import { LogOut, Monitor, Smartphone } from "lucide-react";
 
 import API_ENDPOINTS, { ActiveSession } from "@/app/routes/api";
 import { getErrorMessage } from "@/app/lib/apiError";
 
-import { Muted, SettingsCard } from "./ui";
+import {
+  Muted,
+  SettingsGroup,
+  SettingsItem,
+  SettingsPage,
+  useSubPage,
+} from "./ui";
 import { ConfirmOptions } from "../shared/useConfirm";
 
 /**
@@ -96,6 +102,7 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
   const [sessions, setSessions] = useState<ActiveSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | "others" | null>(null);
+  const { page, open, close } = useSubPage();
 
   const load = useCallback(async (quiet = false) => {
     try {
@@ -138,7 +145,7 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
     });
 
     if (!verificationToken) {
-      return;
+      return false;
     }
 
     try {
@@ -152,8 +159,10 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
 
       toast.success("Signed out of that device.");
       void load();
+      return true;
     } catch (error) {
       toast.error(getErrorMessage(error, "Couldn't sign out that device."));
+      return false;
     } finally {
       setBusyId(null);
     }
@@ -206,80 +215,120 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
   };
 
   const others = sessions.filter((session) => !session.isCurrent);
+  const current = sessions.find((session) => session.isCurrent);
+
+  const deviceRow = (session: ActiveSession) => {
+    const device = describeDevice(session.deviceInfo);
+    const Icon = device.isMobile ? Smartphone : Monitor;
+
+    return (
+      <SettingsItem
+        key={session.sessionId}
+        icon={<Icon size={16} />}
+        label={device.label}
+        hint={`${session.ipAddress} · ${
+          session.isCurrent ? "Active now" : formatWhen(session.lastActiveAt)
+        }`}
+        value={
+          session.isCurrent ? (
+            <Badge color="green" variant="soft">
+              This device
+            </Badge>
+          ) : undefined
+        }
+        onClick={() => open(`device-${session.sessionId}`)}
+      />
+    );
+  };
+
+  /* ---------- One device ---------- */
+
+  const opened = sessions.find(
+    (session) => `device-${session.sessionId}` === page,
+  );
+
+  if (opened) {
+    const device = describeDevice(opened.deviceInfo);
+
+    return (
+      <SettingsPage title={device.label} onBack={close}>
+        <SettingsGroup title="Session details">
+          <SettingsItem
+            label="Status"
+            value={
+              opened.isCurrent ? "This device" : formatWhen(opened.lastActiveAt)
+            }
+          />
+          <SettingsItem label="IP address" value={opened.ipAddress} />
+          <SettingsItem
+            label="Signed in"
+            value={new Date(opened.createdAt).toLocaleString()}
+          />
+          <SettingsItem
+            label="Session expires"
+            value={new Date(opened.expiresAt).toLocaleDateString()}
+          />
+        </SettingsGroup>
+
+        {opened.isCurrent ? (
+          <Muted>To sign out this device, use Log out & delete.</Muted>
+        ) : (
+          <SettingsGroup
+            title="Sign out this device?"
+            footer="Anyone using it will need to log in again. You'll verify it's you first."
+          >
+            <SettingsItem
+              icon={<LogOut size={16} />}
+              label="Sign out this device"
+              danger
+              chevron={false}
+              loading={busyId === opened.sessionId}
+              onClick={() =>
+                void revoke(opened).then((done) => done && close())
+              }
+            />
+          </SettingsGroup>
+        )}
+      </SettingsPage>
+    );
+  }
+
+  /* ---------- List ---------- */
+
+  if (loading) {
+    return <Muted>Loading…</Muted>;
+  }
 
   return (
-    <SettingsCard
-      title="Where you're logged in"
-      description="Devices with an active session. Signing a device out asks you to verify it's you."
-      action={
-        others.length > 0 && (
-          <Button
-            variant="soft"
-            color="red"
-            onClick={revokeOthers}
-            loading={busyId === "others"}
-          >
-            Sign out all others
-          </Button>
-        )
-      }
-    >
-      {loading ? (
-        <Muted>Loading…</Muted>
-      ) : sessions.length === 0 ? (
-        <Muted>No active sessions.</Muted>
-      ) : (
-        <Flex direction="column">
-          {sessions.map((session, index) => {
-            const device = describeDevice(session.deviceInfo);
-            const Icon = device.isMobile ? Smartphone : Monitor;
-
-            return (
-              <Box key={session.sessionId}>
-                {index > 0 && <Separator size="4" />}
-
-                <Flex align="center" gap="3" py="3">
-                  <Icon size={20} className="shrink-0 text-[var(--gray-10)]" />
-
-                  <Box className="min-w-0 flex-1">
-                    <Flex align="center" gap="2">
-                      <Text size="2" weight="medium" className="truncate">
-                        {device.label}
-                      </Text>
-                      {session.isCurrent && (
-                        <Badge color="green" variant="soft">
-                          This device
-                        </Badge>
-                      )}
-                    </Flex>
-
-                    <Text size="1" color="gray" as="div" className="truncate">
-                      {session.ipAddress} ·{" "}
-                      {session.isCurrent
-                        ? "Active now"
-                        : formatWhen(session.lastActiveAt)}
-                      {" · Signed in "}
-                      {new Date(session.createdAt).toLocaleDateString()}
-                    </Text>
-                  </Box>
-
-                  {!session.isCurrent && (
-                    <Button
-                      variant="ghost"
-                      color="red"
-                      onClick={() => revoke(session)}
-                      loading={busyId === session.sessionId}
-                    >
-                      Sign out
-                    </Button>
-                  )}
-                </Flex>
-              </Box>
-            );
-          })}
-        </Flex>
+    <Flex direction="column" gap="5">
+      {current && (
+        <SettingsGroup title="This device">{deviceRow(current)}</SettingsGroup>
       )}
-    </SettingsCard>
+
+      <SettingsGroup
+        title="Other devices"
+        footer="Devices with an active session. Signing one out asks you to verify it's you."
+      >
+        {others.length === 0 ? (
+          <SettingsItem label="No other devices" />
+        ) : (
+          others.map(deviceRow)
+        )}
+      </SettingsGroup>
+
+      {others.length > 0 && (
+        <SettingsGroup>
+          <SettingsItem
+            icon={<LogOut size={16} />}
+            label="Sign out all other devices"
+            danger
+            chevron={false}
+            loading={busyId === "others"}
+            onClick={revokeOthers}
+          />
+        </SettingsGroup>
+      )}
+    </Flex>
   );
 };
 

@@ -8,11 +8,14 @@ interface FullScreenSpinnerProps {
   size?: "1" | "2" | "3";
   /** Optional loading message displayed under the spinner */
   label?: string;
+  /** Cover the page completely (content loads underneath). */
+  opaque?: boolean;
 }
 
 export const FullScreenSpinner: React.FC<FullScreenSpinnerProps> = ({
   size = "3",
   label,
+  opaque = false,
 }) => {
   return (
     <Flex
@@ -28,6 +31,9 @@ export const FullScreenSpinner: React.FC<FullScreenSpinnerProps> = ({
         w-screen
         backdrop-blur
       "
+      style={
+        opaque ? { background: "var(--color-background)" } : undefined
+      }
     >
       <Spinner size={size} />
 
@@ -35,7 +41,7 @@ export const FullScreenSpinner: React.FC<FullScreenSpinnerProps> = ({
         <Text
           size="2"
           weight="medium"
-          className="text-slate-600 dark:text-slate-300 animate-pulse"
+          className="text-muted-foreground animate-pulse"
         >
           {label}
         </Text>

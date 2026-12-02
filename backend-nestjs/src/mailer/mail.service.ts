@@ -1,171 +1,191 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Transporter } from 'nodemailer'
-import * as nodemailer from 'nodemailer'
-import { Email_Template } from './email.template';
-import { AuthOtpEntity, AuthTokenEntity, UsersEntity } from 'src/auth/entities/auth.entity';
+import { Transporter } from 'nodemailer';
+import * as nodemailer from 'nodemailer';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { customAlphabet } from 'nanoid';
 import * as bcrypt from 'bcrypt';
 
+import { Email_Template } from './email.template';
+import { AuthOtpEntity, AuthTokenEntity } from 'src/auth/entities/auth.entity';
+import { MailAccountEntity } from 'src/auth/entities/mail-account.entity';
+
 export enum AuthLinkAction {
   VERIFY_EMAIL = 'VERIFY_EMAIL',
   VERIFY_OTP = 'VERIFY_OTP',
   RESET_PASSWORD = 'RESET_PASSWORD',
+  ACCOUNT_SETUP = 'ACCOUNT_SETUP',
+  CHANGE_EMAIL = 'CHANGE_EMAIL',
 }
+
+/** Emails are compared and stored lowercased. */
+export const normalizeEmail = (value: unknown) =>
+  typeof value === 'string' ? value.trim().toLowerCase() : '';
+
+const LINK_TTL_MS = 15 * 60 * 1000;
+const OTP_TTL_MS = 15 * 60 * 1000;
+
+const randomToken = customAlphabet(
+  '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ',
+  128,
+);
+
+const randomOtp = customAlphabet('0123456789', 6);
 
 @Injectable()
 export class MailService {
-    private readonly transporter: Transporter;
+  private readonly transporter: Transporter;
 
-    constructor(
-        private configService: ConfigService,
-        @InjectRepository(AuthTokenEntity)
-        private auth_repo: Repository<AuthTokenEntity>,
+  constructor(
+    private configService: ConfigService,
 
-        @InjectRepository(UsersEntity)
-        private user_repo: Repository<UsersEntity>,
+    @InjectRepository(AuthTokenEntity)
+    private tokenRepository: Repository<AuthTokenEntity>,
 
-        @InjectRepository(AuthOtpEntity)
-        private otp_einity: Repository<AuthOtpEntity>
+    @InjectRepository(MailAccountEntity)
+    private accountRepository: Repository<MailAccountEntity>,
 
-    ) {
-        // Initialize transporter
-        this.transporter = nodemailer.createTransport({
-            host: this.configService.get('EMAIL_SERVICE'),
-            port: this.configService.get('EMAIL_PORT'),
-            // service: this.configService.get('EMAIL_SERVICE'),
-            auth: {
-                user: this.configService.get('EMAIL_USER'),
-                pass: this.configService.get('EMAIL_PASSWORD'),
-            }
-        });
+    @InjectRepository(AuthOtpEntity)
+    private otpRepository: Repository<AuthOtpEntity>,
+  ) {
+    this.transporter = nodemailer.createTransport({
+      host: this.configService.get('EMAIL_SERVICE'),
+      port: this.configService.get('EMAIL_PORT'),
+      auth: {
+        user: this.configService.get('EMAIL_USER'),
+        pass: this.configService.get('EMAIL_PASSWORD'),
+      },
+    });
+  }
+
+  private frontendUrl(path: string) {
+    return `${this.configService.get('FRONTEND_URL')}${path}`;
+  }
+
+  private send(to: string, subject: string, html: string) {
+    return this.transporter.sendMail({
+      from: this.configService.get('EMAIL_USER'),
+      to,
+      subject,
+      html,
+    });
+  }
+
+  private async findAccount(email: unknown) {
+    const account = await this.accountRepository.findOne({
+      where: { email: normalizeEmail(email) },
+    });
+
+    if (!account) {
+      throw new NotFoundException('No account uses this email.');
     }
 
-    private async generate_string(length: number) {
-        const generateToken = customAlphabet(
-            '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ',
-            length,
-        );
+    return account;
+  }
 
-        return generateToken()
+  /**
+   * Email verification or password reset link for
+   * an existing mail account.
+   */
+  async Send_Link(
+    to: string,
+    action: AuthLinkAction.VERIFY_EMAIL | AuthLinkAction.RESET_PASSWORD,
+  ) {
+    const account = await this.findAccount(to);
+
+    if (action === AuthLinkAction.VERIFY_EMAIL && account.isEmailVerified) {
+      return { success: true, message: 'Email is already verified.' };
     }
 
-    private async hash_string(string: string) {
-        const salt = await bcrypt.genSalt(10);
-        return await bcrypt.hash(string, salt);
-    }
+    const token = randomToken();
 
+    await this.tokenRepository.save({
+      accountId: account.accountId,
+      token,
+      usedFor: action,
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + LINK_TTL_MS),
+      used: false,
+    });
 
-    // Send Email
-    async Send_Link(
-        to: string,
-        action: AuthLinkAction,
-    ) {
-        const token = await this.generate_string(128);
+    await this.send(
+      account.email,
+      action === AuthLinkAction.RESET_PASSWORD
+        ? 'Reset your password'
+        : 'Confirm your email',
+      await Email_Template({
+        action,
+        link: this.frontendUrl(`/verify/${token}`),
+      }),
+    );
 
-        const link = `${this.configService.get(
-            'FRONTEND_URL',
-        )}/pages/validation/${token}`;
+    return {
+      success: true,
+      message:
+        action === AuthLinkAction.VERIFY_EMAIL
+          ? 'Verification email sent'
+          : 'Password reset email sent',
+    };
+  }
 
-        const mailOptions = {
-            from: this.configService.get('EMAIL_USER'),
-            to,
+  /** "Set your password" link for a new account. */
+  async SendAccountSetupLink(to: string, token: string, expiresIn: string) {
+    await this.send(
+      to,
+      'Set up your Messenger account',
+      await Email_Template({
+        action: 'ACCOUNT_SETUP',
+        link: this.frontendUrl(`/setup/${token}`),
+        expiresIn,
+      }),
+    );
+  }
 
-            subject:
-                action === AuthLinkAction.RESET_PASSWORD
-                    ? 'Reset Your Password'
-                    : 'Verify Your Email',
+  /** Confirmation link sent to a new sign-in email. */
+  async SendEmailChangeLink(to: string, token: string, expiresIn: string) {
+    await this.send(
+      to,
+      'Confirm your new email',
+      await Email_Template({
+        action: 'CHANGE_EMAIL',
+        link: this.frontendUrl(`/verify/${token}`),
+        expiresIn,
+      }),
+    );
+  }
 
-            html: await Email_Template({
-                action,
-                link,
-            }),
-        };
+  /** Heads-up to the old address after an email change. */
+  async SendEmailChangedNotice(oldEmail: string, newEmail: string) {
+    await this.send(
+      oldEmail,
+      'Your sign-in email was changed',
+      await Email_Template({
+        action: 'EMAIL_CHANGED',
+        detail: `It is now ${newEmail}.`,
+      }),
+    );
+  }
 
-        try {
-            const user = await this.user_repo.findOneBy({
-                email: to,
-            });
+  /** One-time code for "verify it's you" / password reset. */
+  async send_otp(to: string, action: AuthLinkAction) {
+    const account = await this.findAccount(to);
+    const otp = randomOtp();
 
-            if (!user) {
-                throw new Error('User not found');
-            }
+    await this.otpRepository.save({
+      accountId: account.accountId,
+      otpHash: await bcrypt.hash(otp, await bcrypt.genSalt(10)),
+      usedFor: action,
+      expiresAt: new Date(Date.now() + OTP_TTL_MS),
+      createdAt: new Date(),
+    });
 
-            if (
-                action === AuthLinkAction.VERIFY_EMAIL &&
-                user.isEmailVerified === true
-            ) {
-                return {
-                    message: 'Email is already verified.',
-                };
-            }
+    await this.send(
+      account.email,
+      'Your verification code',
+      await Email_Template({ action: AuthLinkAction.VERIFY_OTP, otp }),
+    );
 
-            await this.auth_repo.save({
-                userId: user.userId,
-                token: token,
-                usedFor: action,
-                createdAt: new Date(),
-                expiresAt: new Date(
-                    Date.now() + 1000 * 60 * 15,
-                ),
-                used: false,
-            });
-
-            await this.transporter.sendMail(mailOptions);
-
-            return {
-                success: true,
-                message:
-                    action === AuthLinkAction.VERIFY_EMAIL
-                        ? 'Verification email sent'
-                        : 'Password reset email sent'
-            };
-        } catch (error) {
-            throw new Error(
-                `Error sending email: ${error instanceof Error ? error.message : error}`,
-            );
-        }
-    }
-
-    async send_otp(to: string, action: AuthLinkAction) {
-        const otp = await this.generate_string(16);
-
-        const mailOptions = {
-            from: this.configService.get('EMAIL_USER'),
-            to,
-
-            subject: "Please Verify Your Identity",
-
-            html: await Email_Template({ action: AuthLinkAction.VERIFY_OTP, otp: otp })
-        };
-
-        try {
-            const user = await this.user_repo.findOneBy({
-                email: to,
-            });
-
-            if (!user) {
-                throw new Error('User not found');
-            }
-
-            const new_otp_entity = await this.otp_einity.save({
-                userId: user.userId,
-                user: user,
-                otpHash: await this.hash_string(otp),
-                usedFor: action,
-                expiresAt: new Date(Date.now() + 1000 * 60 * 15),
-                createdAt: new Date()
-            });
-
-            await this.transporter.sendMail(mailOptions);
-
-            return new_otp_entity;
-
-        } catch (error) {
-
-        }
-
-    }
+    return { success: true };
+  }
 }

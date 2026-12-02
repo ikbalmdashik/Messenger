@@ -6,7 +6,7 @@ import {
 } from "@nestjs/common";
 
 import { InjectRepository } from "@nestjs/typeorm";
-import { DataSource, Repository } from "typeorm";
+import { DataSource, In, Repository } from "typeorm";
 
 import { ConversationEntity } from "./entities/conversation.entity";
 import {
@@ -24,7 +24,6 @@ export interface DirectSuspensionStatus {
 }
 
 import { UsersEntity } from "@/auth/entities/auth.entity";
-import { ChatMessageEntity } from "../entities/chat.entity";
 import { CreateConversationDto } from "./dto/create-conversation.dto";
 import { AuthService } from "@/auth/auth.service";
 
@@ -33,7 +32,6 @@ export interface SidebarItem {
   type: "DIRECT" | "GROUP";
   userId: number | null;
   fullName?: string;
-  email?: string;
   publicId?: string;
   isEmailVerified?: boolean;
   name?: string;
@@ -336,6 +334,9 @@ export class ConversationService {
   /**
    * Return all conversations (direct + group)
    * belonging to the current user, newest first.
+   *
+   * Batched: a fixed number of queries however many
+   * chats the user has.
    */
   async getUserConversations(userId: number) {
     const currentUserId = Number(userId);
@@ -349,32 +350,14 @@ export class ConversationService {
       );
     }
 
-    const myParticipants =
-      await this.participantRepository.find({
-        where: {
-          userId: currentUserId,
-        },
-      });
+    const conversations = await this.buildSidebarItems(
+      `p."userId" = $1 AND p."isHidden" = false`,
+      [currentUserId],
+    );
 
-    const conversations: SidebarItem[] = [];
+    const items = conversations.map((entry) => entry.item);
 
-    for (const myParticipant of myParticipants) {
-      if (myParticipant.isHidden) {
-        continue;
-      }
-
-      const item =
-        await this.getSidebarItem(
-          myParticipant.conversationId,
-          currentUserId,
-        );
-
-      if (item) {
-        conversations.push(item);
-      }
-    }
-
-    conversations.sort((a, b) => {
+    items.sort((a, b) => {
       const dateA = new Date(
         a.lastMessageAt ?? a.updatedAt,
       ).getTime();
@@ -386,7 +369,7 @@ export class ConversationService {
       return dateB - dateA;
     });
 
-    return conversations;
+    return items;
   }
 
   /**
@@ -440,129 +423,214 @@ export class ConversationService {
     conversationId: number,
     forUserId: number,
   ): Promise<SidebarItem | null> {
-    const participants =
-      await this.participantRepository.find({
-        where: {
-          conversationId: Number(conversationId),
+    const [entry] = await this.buildSidebarItems(
+      `p."conversationId" = $1 AND p."userId" = $2 AND p."isHidden" = false`,
+      [Number(conversationId), Number(forUserId)],
+    );
+
+    return entry?.item ?? null;
+  }
+
+  /**
+   * Every member's sidebar row for one conversation
+   * (after a new message etc.), in one go.
+   */
+  async getSidebarItemsForConversation(
+    conversationId: number,
+  ): Promise<Map<number, SidebarItem>> {
+    const entries = await this.buildSidebarItems(
+      `p."conversationId" = $1 AND p."isHidden" = false`,
+      [Number(conversationId)],
+    );
+
+    return new Map(
+      entries.map((entry) => [entry.viewerId, entry.item]),
+    );
+  }
+
+  /**
+   * Sidebar rows for the participant rows matching
+   * `where` (on alias p). 3 queries in total:
+   *
+   * 1. each row's last message visible to that viewer
+   *    (clearedAt, "delete for me", ignored senders),
+   * 2. the conversations,
+   * 3. their members (only the fields shown).
+   */
+  private async buildSidebarItems(
+    where: string,
+    params: unknown[],
+  ): Promise<Array<{ viewerId: number; item: SidebarItem }>> {
+    const rows: Array<{
+      conversationId: number;
+      viewerId: number;
+      unreadCount: number;
+      role: string | null;
+      messageId: number | null;
+      senderId: number | null;
+      message: string | null;
+      type: string | null;
+      isDeleted: boolean | null;
+      createdAt: Date | null;
+    }> = await this.dataSource.query(
+      `
+        SELECT
+          p."conversationId",
+          p."userId" AS "viewerId",
+          p."unreadCount",
+          p."role",
+          lm."messageId",
+          lm."senderId",
+          lm."message",
+          lm."type",
+          lm."isDeleted",
+          lm."createdAt"
+        FROM "conversation_participants" p
+        LEFT JOIN LATERAL (
+          SELECT m."messageId", m."senderId", m."message",
+                 m."type", m."isDeleted", m."createdAt"
+          FROM "chat_messages" m
+          WHERE m."conversationId" = p."conversationId"
+            AND (p."clearedAt" IS NULL OR m."createdAt" > p."clearedAt")
+            AND NOT (m."isIgnored" = true AND m."senderId" <> p."userId")
+            AND NOT EXISTS (
+              SELECT 1 FROM "message_hidden" h
+              WHERE h."messageId" = m."messageId"
+                AND h."userId" = p."userId"
+            )
+          ORDER BY m."createdAt" DESC, m."messageId" DESC
+          LIMIT 1
+        ) lm ON true
+        WHERE ${where}
+      `,
+      params,
+    );
+
+    if (rows.length === 0) {
+      return [];
+    }
+
+    const conversationIds = [
+      ...new Set(rows.map((row) => Number(row.conversationId))),
+    ];
+
+    const [conversations, members] = await Promise.all([
+      this.conversationRepository.find({
+        where: { conversationId: In(conversationIds) },
+      }),
+      this.participantRepository.find({
+        where: { conversationId: In(conversationIds) },
+        relations: { user: true },
+        select: {
+          id: true,
+          conversationId: true,
+          userId: true,
+          user: {
+            userId: true,
+            fullName: true,
+            publicId: true,
+            isEmailVerified: true,
+            isDeactivated: true,
+          },
         },
-        relations: {
-          user: true,
-          conversation: true,
+      }),
+    ]);
+
+    const conversationById = new Map(
+      conversations.map((conversation) => [
+        Number(conversation.conversationId),
+        conversation,
+      ]),
+    );
+
+    const membersByConversation = new Map<
+      number,
+      ConversationParticipantEntity[]
+    >();
+
+    for (const member of members) {
+      const list =
+        membersByConversation.get(Number(member.conversationId)) ?? [];
+      list.push(member);
+      membersByConversation.set(Number(member.conversationId), list);
+    }
+
+    const result: Array<{ viewerId: number; item: SidebarItem }> = [];
+
+    for (const row of rows) {
+      const conversationId = Number(row.conversationId);
+      const viewerId = Number(row.viewerId);
+      const conversation = conversationById.get(conversationId);
+      const participants = membersByConversation.get(conversationId) ?? [];
+
+      if (!conversation) {
+        continue;
+      }
+
+      const hasLast = row.messageId !== null;
+
+      const lastSender = hasLast
+        ? participants.find(
+            (participant) =>
+              Number(participant.userId) === Number(row.senderId),
+          )?.user
+        : undefined;
+
+      const base = {
+        conversationId,
+        lastMessage: hasLast
+          ? row.isDeleted
+            ? "Message deleted"
+            : row.message
+          : null,
+        lastMessageAt: hasLast ? row.createdAt : null,
+        lastMessageSenderId: hasLast ? Number(row.senderId) : null,
+        lastMessageSenderName: lastSender?.fullName ?? null,
+        lastMessageType: hasLast ? row.type : null,
+        unreadCount: Number(row.unreadCount ?? 0),
+        updatedAt: conversation.updatedAt,
+      };
+
+      if (conversation.type === "GROUP") {
+        result.push({
+          viewerId,
+          item: {
+            ...base,
+            type: "GROUP",
+            userId: null,
+            name: conversation.name ?? "Group",
+            description: conversation.description ?? null,
+            memberCount: participants.length,
+            myRole: row.role ?? "MEMBER",
+          },
+        });
+
+        continue;
+      }
+
+      const other = participants.find(
+        (participant) => Number(participant.userId) !== viewerId,
+      );
+
+      if (!other?.user) {
+        continue;
+      }
+
+      result.push({
+        viewerId,
+        item: {
+          ...base,
+          type: "DIRECT",
+          userId: other.user.userId,
+          fullName: other.user.fullName,
+          publicId: other.user.publicId,
+          isEmailVerified: other.user.isEmailVerified,
+          isDeactivated: Boolean(other.user.isDeactivated),
         },
       });
-
-    const me = participants.find(
-      (participant) =>
-        Number(participant.userId) ===
-        Number(forUserId),
-    );
-
-    if (!me || !me.conversation || me.isHidden) {
-      return null;
     }
 
-    const conversation = me.conversation;
-
-    const lastMessageQuery =
-      this.dataSource
-        .getRepository(ChatMessageEntity)
-        .createQueryBuilder("message")
-        .where(
-          "message.conversationId = :conversationId",
-          {
-            conversationId:
-              Number(conversationId),
-          },
-        );
-
-    if (me.clearedAt) {
-      lastMessageQuery.andWhere(
-        "message.createdAt > :clearedAt",
-        { clearedAt: me.clearedAt },
-      );
-    }
-
-    lastMessageQuery.andWhere(
-      `NOT EXISTS (
-        SELECT 1 FROM "message_hidden" hidden
-        WHERE hidden."messageId" = message."messageId"
-          AND hidden."userId" = :viewerId
-      )`,
-      { viewerId: Number(forUserId) },
-    );
-
-    const lastMessage =
-      await lastMessageQuery
-        .orderBy("message.createdAt", "DESC")
-        .addOrderBy("message.messageId", "DESC")
-        .getOne();
-
-    const lastMessageText = lastMessage
-      ? lastMessage.isDeleted
-        ? "Message deleted"
-        : lastMessage.message
-      : null;
-
-    const lastSender = lastMessage
-      ? participants.find(
-          (participant) =>
-            Number(participant.userId) ===
-            Number(lastMessage.senderId),
-        )?.user
-      : undefined;
-
-    const base = {
-      conversationId:
-        conversation.conversationId,
-      lastMessage: lastMessageText,
-      lastMessageAt:
-        lastMessage?.createdAt ?? null,
-      lastMessageSenderId:
-        lastMessage?.senderId ?? null,
-      lastMessageSenderName:
-        lastSender?.fullName ?? null,
-      lastMessageType:
-        lastMessage?.type ?? null,
-      unreadCount: me.unreadCount ?? 0,
-      updatedAt: conversation.updatedAt,
-    };
-
-    if (conversation.type === "GROUP") {
-      return {
-        ...base,
-        type: "GROUP",
-        userId: null,
-        name: conversation.name ?? "Group",
-        description:
-          conversation.description ?? null,
-        memberCount: participants.length,
-        myRole: me.role ?? "MEMBER",
-      };
-    }
-
-    const other = participants.find(
-      (participant) =>
-        Number(participant.userId) !==
-        Number(forUserId),
-    );
-
-    if (!other?.user) {
-      return null;
-    }
-
-    return {
-      ...base,
-      type: "DIRECT",
-      userId: other.user.userId,
-      fullName: other.user.fullName,
-      email: other.user.email,
-      publicId: other.user.publicId,
-      isEmailVerified:
-        other.user.isEmailVerified,
-      isDeactivated: Boolean(
-        other.user.isDeactivated,
-      ),
-    };
+    return result;
   }
 
   /**

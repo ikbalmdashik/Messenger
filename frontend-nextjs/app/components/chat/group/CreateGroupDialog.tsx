@@ -18,6 +18,9 @@ import API_ENDPOINTS, {
 } from "@/app/routes/api";
 
 import { getErrorMessage } from "@/app/lib/apiError";
+import { Users } from "lucide-react";
+
+import { DialogActions, DialogHeader } from "../../shared/DialogParts";
 
 import UserPicker, {
   PickedUser,
@@ -96,21 +99,21 @@ const CreateGroupDialog: React.FC<
       }}
     >
       <Dialog.Content maxWidth="440px">
-        <Dialog.Title>New group</Dialog.Title>
+        <DialogHeader
+          kind="dialog"
+          icon={Users}
+          title="New group"
+          description="You'll be the group admin and can decide who may add people, change the group info or send messages."
+        />
 
-        <Dialog.Description size="2" color="gray" mb="4">
-          You&apos;ll be the group admin and can decide who
-          may add people, change the group info or send
-          messages.
-        </Dialog.Description>
-
-        <Flex direction="column" gap="4">
+        <Flex direction="column" gap="3" mt="5">
           <label className="flex flex-col gap-1">
-            <Text size="1" weight="medium" color="gray">
+            <Text size="2" weight="medium" className="px-3">
               Group name
             </Text>
 
             <TextField.Root
+              size="3"
               autoFocus
               value={name}
               maxLength={100}
@@ -120,7 +123,7 @@ const CreateGroupDialog: React.FC<
           </label>
 
           <Flex direction="column" gap="1">
-            <Text size="1" weight="medium" color="gray">
+            <Text size="2" weight="medium" className="px-3">
               Members ({members.length})
             </Text>
 
@@ -132,13 +135,7 @@ const CreateGroupDialog: React.FC<
           </Flex>
         </Flex>
 
-        <Flex gap="3" mt="5" justify="end">
-          <Dialog.Close>
-            <Button variant="soft" color="gray">
-              Cancel
-            </Button>
-          </Dialog.Close>
-
+        <DialogActions>
           <Button
             onClick={handleCreate}
             loading={saving}
@@ -146,7 +143,7 @@ const CreateGroupDialog: React.FC<
           >
             Create group
           </Button>
-        </Flex>
+        </DialogActions>
       </Dialog.Content>
     </Dialog.Root>
   );

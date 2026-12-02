@@ -1,7 +1,7 @@
 "use client";
 import Routes from "@/app/routes/routes";
 import { motion } from "framer-motion";
-import { MessageCircle, Zap, LogIn, Sun, Moon, X, Menu } from "lucide-react";
+import { MessageCircle, Zap, Sun, Moon, X, Menu } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, useEffect } from "react";
 import { Button } from "@radix-ui/themes";
@@ -50,19 +50,19 @@ export function Navbar() {
             initial={{ y: -80 }}
             animate={{ y: 0 }}
             transition={{ duration: 0.6 }}
-            className={`fixed top-0 w-full z-50 transition-all duration-300 backdrop-blur-xl border-b border-black/10 dark:border-white/10 ${scrolled ? "bg-white/70 dark:bg-black/50" : "bg-white/40 dark:bg-black/30"
+            className={`fixed top-0 w-full z-50 transition-all duration-300 backdrop-blur-xl border-b border-border ${scrolled ? "bg-background/70" : "bg-background/40"
                 }`}
         >
             <div className="max-w-7xl mx-auto px-6 py-2 flex items-center justify-between">
-                <h1 className="font-bold text-xl md:text-2xl flex items-center gap-2 bg-gradient-to-r from-sky-500 to-indigo-500 bg-clip-text text-transparent">
-                    <MessageCircle className="w-6 h-6 text-sky-500" /> Messenger
+                <h1 className="font-bold text-xl md:text-2xl flex items-center gap-2 text-sidebar-primary">
+                    <MessageCircle className="w-6 h-6 text-sidebar-primary" /> Messenger
                 </h1>
 
                 {/* Desktop */}
                 <div className="hidden md:flex items-center gap-6">
                     <a
                         href="#features"
-                        className="flex items-center gap-1 hover:text-sky-500 transition"
+                        className="flex items-center gap-1 hover:text-sidebar-primary transition"
                     >
                         <Zap size={18} /> Features
                     </a>
@@ -83,7 +83,7 @@ export function Navbar() {
                         className="relative w-8 h-8 flex items-center justify-center 
                                     rounded-full 
                                      
-                                    hover:bg-black/10 dark:hover:bg-white/20
+                                    hover:bg-muted
                                     transition-colors duration-300"
                     >
                         {/* Sun Icon */}
@@ -114,10 +114,10 @@ export function Navbar() {
 
             {/* Mobile Menu */}
             {open && (
-                <div className="md:hidden backdrop-blur-xl bg-white/5 dark:bg-black/5 px-6 pb-6 space-y-4 border-t border-black/10 dark:border-white/10">
+                <div className="md:hidden backdrop-blur-xl bg-background/5 px-6 pb-6 space-y-4 border-t border-border">
                     <a
                         href="#features"
-                        className="flex items-center w-24 gap-1 mt-4 hover:text-sky-500 transition"
+                        className="flex items-center w-24 gap-1 mt-4 hover:text-sidebar-primary transition"
                     >
                         <Zap size={18} /> Features
                     </a>
@@ -134,7 +134,7 @@ export function Navbar() {
 
                     <button
                         onClick={toggleTheme}
-                        className="relative h-8 flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition-colors duration-300"
+                        className="relative h-8 flex items-center justify-center hover:bg-muted transition-colors duration-300"
                     >
                         <span className="inline-flex items-center gap-2 mt-2 relative">
 

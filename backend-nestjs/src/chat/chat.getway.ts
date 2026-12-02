@@ -21,6 +21,15 @@ import { CreateChatDto } from "./dto/create-chat.dto";
 
 import { ConversationService } from "./conversation/conversation.service";
 import { canPerform } from "./group/group-permissions";
+import {
+  ActivityKey,
+  ActivityOverride,
+  AuthService,
+} from "@/auth/auth.service";
+import {
+  ActivityVisibility,
+  UserActivityPrivacy,
+} from "@/auth/entities/auth.entity";
 
 /**
  * How long a user may have zero sockets
@@ -30,7 +39,7 @@ const OFFLINE_GRACE_MS = 4000;
 
 interface JwtPayload {
   sub?: {
-    user?: number;
+    account?: number;
   };
 }
 
@@ -61,7 +70,190 @@ export class ChatGateway {
     private readonly conversationService: ConversationService,
 
     private readonly jwtService: JwtService,
+
+    private readonly authService: AuthService,
   ) {}
+
+  /**
+   * userId -> IDs of people ignoring them. Read on
+   * typing events (no DB hit per keystroke); reset
+   * by invalidateIgnoreCache when an ignore changes.
+   */
+  private readonly ignorerCache =
+    new Map<number, Promise<number[]>>();
+
+  private getIgnorerIds(userId: number) {
+    let cached = this.ignorerCache.get(userId);
+
+    if (!cached) {
+      cached = this.authService
+        .GetIgnorerIds(userId)
+        .catch(() => {
+          this.ignorerCache.delete(userId);
+          return [];
+        });
+
+      this.ignorerCache.set(userId, cached);
+    }
+
+    return cached;
+  }
+
+  invalidateIgnoreCache(ignoredUserId: number) {
+    this.ignorerCache.delete(Number(ignoredUserId));
+  }
+
+  /**
+   * userId -> activity privacy (online, last seen,
+   * read receipts, typing). Typing events read it,
+   * so keep it in memory; reset on change.
+   */
+  private readonly activityCache = new Map<
+    number,
+    Promise<{
+      settings: UserActivityPrivacy;
+      overrides: Map<number, ActivityOverride>;
+    }>
+  >();
+
+  private getActivityPrivacy(userId: number) {
+    let cached = this.activityCache.get(userId);
+
+    if (!cached) {
+      cached = Promise.all([
+        this.authService.GetActivityPrivacy(userId),
+        this.authService.GetActivityOverrides(userId),
+      ])
+        .then(([settings, overrides]) => ({
+          settings,
+          overrides,
+        }))
+        .catch((error) => {
+          this.activityCache.delete(userId);
+          throw error;
+        });
+
+      this.activityCache.set(userId, cached);
+    }
+
+    return cached;
+  }
+
+  /**
+   * After a privacy change: drop the cache and
+   * re-send my presence to everyone under the
+   * new rules.
+   */
+  async refreshActivityPrivacy(userId: number) {
+    this.activityCache.delete(Number(userId));
+
+    const isOnline = await this.isUserOnline(userId);
+
+    await this.broadcastPresence(
+      userId,
+      isOnline,
+      isOnline
+        ? null
+        : await this.chatService.GetLastSeen(userId),
+    );
+  }
+
+  /**
+   * For an on/off setting: global on -> everyone
+   * except people turned off; global off -> only
+   * people turned on.
+   */
+  private splitByActivity(
+    rules: {
+      settings: UserActivityPrivacy;
+      overrides: Map<number, ActivityOverride>;
+    },
+    key: Extract<ActivityKey, "readReceipts" | "typingIndicator">,
+  ): { onlySenders?: number[]; exceptSenders?: number[] } {
+    const entries = [...rules.overrides.entries()];
+
+    if (rules.settings[key]) {
+      return {
+        exceptSenders: entries
+          .filter(([, override]) => override[key] === false)
+          .map(([id]) => id),
+      };
+    }
+
+    return {
+      onlySenders: entries
+        .filter(([, override]) => override[key] === true)
+        .map(([id]) => id),
+    };
+  }
+
+  /**
+   * What each viewer may see of userId's presence.
+   */
+  private async presenceVisibility(
+    userId: number,
+    viewerIds: number[],
+  ) {
+    const [{ settings, overrides }, blocked, directIds] =
+      await Promise.all([
+        this.getActivityPrivacy(userId),
+        this.authService.GetBlockedIds(userId),
+        this.chatService.GetDirectContactIds(userId),
+      ]);
+
+    const direct = new Set(directIds);
+
+    // A per-person exception beats the global level.
+    const allows = (
+      key: "onlineStatus" | "lastSeen",
+      level: ActivityVisibility,
+      viewerId: number,
+    ) =>
+      overrides.get(viewerId)?.[key] ??
+      (level === "EVERYONE" ||
+        (level === "DIRECT" && direct.has(viewerId)));
+
+    return new Map(
+      viewerIds.map((viewerId) => [
+        viewerId,
+        blocked.has(viewerId)
+          ? { online: false, lastSeen: false }
+          : {
+              online: allows("onlineStatus", settings.onlineStatus, viewerId),
+              lastSeen: allows("lastSeen", settings.lastSeen, viewerId),
+            },
+      ]),
+    );
+  }
+
+  /**
+   * Presence as one viewer may see it. Online but
+   * hidden -> shown as offline with the previous
+   * last seen (if that's visible).
+   */
+  private async presenceFor(
+    userId: number,
+    viewerId: number,
+    isOnline: boolean,
+    lastSeenAt: Date | null,
+    visible: { online: boolean; lastSeen: boolean },
+  ) {
+    if (isOnline && visible.online) {
+      return { userId, isOnline: true, lastSeenAt: null };
+    }
+
+    if (!visible.lastSeen) {
+      return { userId, isOnline: false, lastSeenAt: null };
+    }
+
+    return {
+      userId,
+      isOnline: false,
+      lastSeenAt: isOnline
+        ? await this.chatService.GetLastSeen(userId)
+        : lastSeenAt,
+    };
+  }
 
   /**
    * ==========================================
@@ -82,69 +274,55 @@ export class ChatGateway {
    * - read-status updates
    * - multi-tab synchronization
    */
+  /**
+   * Authenticate every socket BEFORE it counts as
+   * connected (Socket.IO middleware). Otherwise the
+   * page's first events (join_room) can arrive while
+   * the session lookup is still running.
+   */
+  afterInit(server: Server) {
+    server.use(async (socket, next) => {
+      try {
+        const token = this.extractAccessToken(socket);
+
+        if (!token) {
+          return next(new Error("Unauthorized"));
+        }
+
+        this.jwtService.verify<JwtPayload>(token, {
+          secret: process.env.JWT_SECRET,
+        });
+
+        // Revocable, and says which chat profile is in use.
+        const session =
+          await this.authService.findValidToken(token);
+
+        const userId = Number(session?.userId);
+
+        if (!Number.isFinite(userId) || userId <= 0) {
+          return next(new Error("Unauthorized"));
+        }
+
+        // The frontend cannot control this.
+        socket.data.userId = userId;
+
+        next();
+      } catch {
+        next(new Error("Unauthorized"));
+      }
+    });
+  }
+
   async handleConnection(
     socket: Socket,
   ) {
-    console.log(
-      `Client connected: ${socket.id}`,
-    );
-
     try {
-      /*
-       * Get access token from cookie.
-       */
-      const token =
-        this.extractAccessToken(socket);
+      const userId = Number(socket.data.userId);
 
-      if (!token) {
-        console.error(
-          `Socket authentication failed: no access_token cookie. Socket: ${socket.id}`,
-        );
-
+      if (!Number.isFinite(userId) || userId <= 0) {
         socket.disconnect(true);
-
         return;
       }
-
-      /*
-       * Verify JWT.
-       */
-      const payload =
-        this.jwtService.verify<JwtPayload>(
-          token,
-          {
-            secret:
-              process.env.JWT_SECRET,
-          },
-        );
-
-      /*
-       * Extract authenticated user ID.
-       */
-      const userId = Number(
-        payload?.sub?.user,
-      );
-
-      if (
-        !Number.isFinite(userId) ||
-        userId <= 0
-      ) {
-        console.error(
-          `Socket authentication failed: invalid user ID. Socket: ${socket.id}`,
-        );
-
-        socket.disconnect(true);
-
-        return;
-      }
-
-      /*
-       * Store authenticated user ID
-       * on the socket.
-       *
-       * The frontend cannot control this.
-       */
-      socket.data.userId = userId;
 
       /*
        * ======================================
@@ -169,14 +347,6 @@ export class ChatGateway {
        */
       await socket.join(
         `user:${userId}`,
-      );
-
-      console.log(
-        `Socket authenticated. User ID: ${userId}, Socket: ${socket.id}`,
-      );
-
-      console.log(
-        `Socket joined personal room: user:${userId}`,
       );
 
       /*
@@ -353,17 +523,26 @@ export class ChatGateway {
       return;
     }
 
-    this.server
-      .to(
-        contactIds.map(
-          (id) => `user:${id}`,
-        ),
-      )
-      .emit("presence_update", {
+    // Each contact sees what my privacy allows.
+    const visibility =
+      await this.presenceVisibility(
         userId,
+        contactIds,
+      );
+
+    for (const contactId of contactIds) {
+      const payload = await this.presenceFor(
+        userId,
+        contactId,
         isOnline,
         lastSeenAt,
-      });
+        visibility.get(contactId)!,
+      );
+
+      this.server
+        .to(`user:${contactId}`)
+        .emit("presence_update", payload);
+    }
   }
 
   private async handleUserOnline(
@@ -738,15 +917,20 @@ export class ChatGateway {
 
       /*
        * Read receipts: the other side's
-       * messages are now "seen".
+       * messages are now "seen" (unless I
+       * turned read receipts off).
        */
-      const seenCount =
+      const seen =
         await this.chatService.MarkMessagesSeen(
           conversationId,
           userId,
+          this.splitByActivity(
+            await this.getActivityPrivacy(userId),
+            "readReceipts",
+          ),
         );
 
-      if (seenCount > 0) {
+      if (seen.count > 0) {
         this.server
           .to(
             `conversation-${conversationId}`,
@@ -754,6 +938,8 @@ export class ChatGateway {
           .emit("messages_seen", {
             conversationId,
             readerId: userId,
+            // Only these senders' messages changed.
+            senderIds: seen.senderIds,
           });
       }
 
@@ -957,6 +1143,9 @@ export class ChatGateway {
 
       await this.broadcastNewMessage(
         result.message,
+        result.isIgnored
+          ? result.recipientIds
+          : [],
       );
 
       console.log(
@@ -1023,24 +1212,21 @@ export class ChatGateway {
    */
   async emitSidebarUpdates(
     conversationId: number,
+    excludeUserIds: number[] = [],
   ) {
-    const participantIds =
-      await this.conversationService.getParticipantIds(
+    const items =
+      await this.conversationService.getSidebarItemsForConversation(
         conversationId,
       );
 
-    for (const participantId of participantIds) {
-      const item =
-        await this.conversationService.getSidebarItem(
-          conversationId,
-          participantId,
-        );
-
-      if (item) {
-        this.server
-          .to(`user:${participantId}`)
-          .emit("conversation_updated", item);
+    for (const [participantId, item] of items) {
+      if (excludeUserIds.includes(participantId)) {
+        continue;
       }
+
+      this.server
+        .to(`user:${participantId}`)
+        .emit("conversation_updated", item);
     }
   }
 
@@ -1050,15 +1236,21 @@ export class ChatGateway {
    */
   async broadcastNewMessage(
     message: SerializedMessage,
+    /** People ignoring the sender: held back. */
+    excludeUserIds: number[] = [],
   ) {
     this.server
       .to(
         `conversation-${message.conversationId}`,
       )
+      .except(
+        excludeUserIds.map((id) => `user:${id}`),
+      )
       .emit("receive_message", message);
 
     await this.emitSidebarUpdates(
       message.conversationId,
+      excludeUserIds,
     );
   }
 
@@ -1080,7 +1272,7 @@ export class ChatGateway {
    * per keystroke.
    */
   @SubscribeMessage("typing")
-  HandleTyping(
+  async HandleTyping(
     @MessageBody()
     data: {
       conversationId: number;
@@ -1111,7 +1303,41 @@ export class ChatGateway {
       return { success: false };
     }
 
-    client.to(room).emit("typing", {
+    // "typing…" only for people allowed to see it.
+    const typing = this.splitByActivity(
+      await this.getActivityPrivacy(userId),
+      "typingIndicator",
+    );
+
+    let hiddenFrom: number[] =
+      typing.exceptSenders ?? [];
+
+    if (typing.onlySenders) {
+      if (typing.onlySenders.length === 0) {
+        return { success: true };
+      }
+
+      const allowed = new Set(typing.onlySenders);
+
+      hiddenFrom = (
+        await this.conversationService.getParticipantIds(
+          conversationId,
+        )
+      ).filter((id) => !allowed.has(id));
+    }
+
+    // Nothing reaches people who ignore me.
+    const ignorerIds =
+      await this.getIgnorerIds(userId);
+
+    client
+      .to(room)
+      .except(
+        [...ignorerIds, ...hiddenFrom].map(
+          (id) => `user:${id}`,
+        ),
+      )
+      .emit("typing", {
       conversationId,
       userId,
       isTyping: Boolean(data?.isTyping),
@@ -1173,15 +1399,25 @@ export class ChatGateway {
       const isOnline =
         await this.isUserOnline(targetId);
 
+      const visibility =
+        await this.presenceVisibility(
+          targetId,
+          [userId],
+        );
+
       return {
         success: true,
-        userId: targetId,
-        isOnline,
-        lastSeenAt: isOnline
-          ? null
-          : await this.chatService.GetLastSeen(
-              targetId,
-            ),
+        ...(await this.presenceFor(
+          targetId,
+          userId,
+          isOnline,
+          isOnline
+            ? null
+            : await this.chatService.GetLastSeen(
+                targetId,
+              ),
+          visibility.get(userId)!,
+        )),
       };
     } catch (error) {
       return this.errorResponse(
@@ -1198,11 +1434,21 @@ export class ChatGateway {
   private emitMessageUpdated(
     message: SerializedMessage,
   ) {
-    this.server
-      .to(
-        `conversation-${message.conversationId}`,
-      )
-      .emit("message_updated", message);
+    // A held-back message stays hidden from the
+    // person ignoring its sender.
+    void this.chatService
+      .GetIgnoringRecipientId(message.messageId)
+      .catch(() => null)
+      .then((ignorerId) => {
+        this.server
+          .to(
+            `conversation-${message.conversationId}`,
+          )
+          .except(
+            ignorerId ? [`user:${ignorerId}`] : [],
+          )
+          .emit("message_updated", message);
+      });
   }
 
   /**

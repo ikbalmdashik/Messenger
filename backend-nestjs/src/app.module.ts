@@ -32,8 +32,12 @@ import { AuthModule } from './auth/auth.module';
         // Automatically load entities registered with TypeOrmModule.forFeature()
         autoLoadEntities: true,
 
-        // Enable TypeORM logging
-        logging: true,
+        // Only problems by default; DB_LOG_QUERIES=true
+        // logs every query (slow, for debugging).
+        logging:
+          configService.get<string>('DB_LOG_QUERIES') === 'true'
+            ? true
+            : ['error', 'warn'],
 
 
         // Entity files

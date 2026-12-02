@@ -192,7 +192,7 @@ const UserPicker: React.FC<UserPickerProps> = ({
                 onClick={() => toggle(user)}
                 className={`flex w-full cursor-pointer items-center gap-3 rounded px-2 py-2 text-left transition ${
                   isPicked
-                    ? "bg-blue-500/10"
+                    ? "bg-primary/10"
                     : "hover:bg-[var(--gray-a3)]"
                 }`}
               >
@@ -224,7 +224,7 @@ const UserPicker: React.FC<UserPickerProps> = ({
                 </Box>
 
                 {isPicked && (
-                  <Check size={16} className="text-blue-500" />
+                  <Check size={16} className="text-sidebar-primary" />
                 )}
               </button>
             );

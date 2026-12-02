@@ -1,19 +1,38 @@
-export type EmailAction = 'VERIFY_EMAIL' | 'RESET_PASSWORD' | 'VERIFY_OTP';
+export type EmailAction =
+  | 'VERIFY_EMAIL'
+  | 'RESET_PASSWORD'
+  | 'VERIFY_OTP'
+  | 'ACCOUNT_SETUP'
+  | 'CHANGE_EMAIL'
+  | 'EMAIL_CHANGED';
 
 interface EmailTemplateParams {
   action: EmailAction;
   link?: string;
   otp?: string;
   userName?: string;
+  /** e.g. "30 minutes" (default "15 minutes"). */
+  expiresIn?: string;
+  /** Extra line under the description (plain text). */
+  detail?: string;
 }
+
+const escapeHtml = (value: string) =>
+  value.replace(/[&<>"']/g, (char) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!,
+  );
 
 export const Email_Template = async ({
   action,
   link,
   otp,
   userName = 'there',
+  expiresIn = '15 minutes',
+  detail,
 }: EmailTemplateParams) => {
   const isOtp = action === 'VERIFY_OTP';
+  // A notice only: no button, no expiry.
+  const isNotice = action === 'EMAIL_CHANGED';
 
   // Action-specific configurations
   const actionConfig: Record<
@@ -31,6 +50,23 @@ export const Email_Template = async ({
       description: 'We received a request to reset your password. Click the button below to choose a new one.',
       buttonText: 'Reset Password',
       primaryColor: '#EF4444', // Red
+    },
+    ACCOUNT_SETUP: {
+      heading: 'Set Up Your Account',
+      description: 'Someone asked to create a Messenger account with this email. Click the button below to set your password. After that you can create your chat profile.',
+      buttonText: 'Set My Password',
+      primaryColor: '#3B82F6', // Blue
+    },
+    CHANGE_EMAIL: {
+      heading: 'Confirm Your New Email',
+      description: 'You asked to use this address for your Messenger account. Click the button below to confirm it. Your sign-in email changes only after you confirm.',
+      buttonText: 'Confirm New Email',
+      primaryColor: '#3B82F6', // Blue
+    },
+    EMAIL_CHANGED: {
+      heading: 'Your Sign-in Email Was Changed',
+      description: 'The email you use to sign in to Messenger was changed. If this was you, there is nothing to do.',
+      primaryColor: '#F59E0B', // Amber
     },
     VERIFY_OTP: {
       heading: 'Your OTP Code',
@@ -88,8 +124,12 @@ export const Email_Template = async ({
             ${description}
           </p>
 
+          ${detail ? `<p style="font-size: 15px; color: #4b5563;">${escapeHtml(detail)}</p>` : ''}
+
           ${
-            isOtp
+            isNotice
+              ? ''
+              : isOtp
               ? `
                 <!-- OTP Block -->
                 <div style="
@@ -158,7 +198,7 @@ export const Email_Template = async ({
             color: #64748b;
             margin-bottom: 8px;
           ">
-            This ${isOtp ? 'code' : 'link'} will expire in <strong>15 minutes</strong>.
+            ${isNotice ? 'If you did not change it, reset your password right away and contact support.' : `This ${isOtp ? 'code' : 'link'} will expire in <strong>${expiresIn}</strong>.`}
           </p>
 
           <p style="

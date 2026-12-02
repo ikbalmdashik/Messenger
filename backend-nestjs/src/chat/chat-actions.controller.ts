@@ -128,6 +128,193 @@ export class ChatActionsController {
   }
 
   /* ==========================================================
+     ACTIVITY PRIVACY
+  ==========================================================
+   *
+   * Online status, last seen, read receipts and
+   * typing indicator. Lives here (not in auth) so
+   * presence can be re-sent right away.
+   */
+
+  @Post("privacy/activity")
+  async activityPrivacy(@Req() request: AuthenticatedRequest) {
+    return this.authService.GetActivityPrivacy(requireUserId(request));
+  }
+
+  @Post("privacy/activity/update")
+  async updateActivityPrivacy(
+    @Req() request: AuthenticatedRequest,
+    @Body() body: unknown,
+  ) {
+    const me = requireUserId(request);
+
+    const settings = await this.authService.UpdateActivityPrivacy(me, body);
+
+    await this.chatGateway.refreshActivityPrivacy(me);
+
+    return settings;
+  }
+
+  /** People I've given their own activity settings. */
+  @Post("privacy/activity/people")
+  async activityPeople(@Req() request: AuthenticatedRequest) {
+    return this.authService.ListActivityOverrides(requireUserId(request));
+  }
+
+  /** My exceptions for one person (null = default). */
+  @Post("privacy/activity/person")
+  async activityPerson(
+    @Req() request: AuthenticatedRequest,
+    @Body("userId") userId: unknown,
+  ) {
+    const me = requireUserId(request);
+
+    return {
+      override: await this.authService.GetActivityOverride(
+        me,
+        requireId(userId, "userId"),
+      ),
+      defaults: await this.authService.GetActivityPrivacy(me),
+    };
+  }
+
+  /**
+   * body: { userId, onlineStatus?, lastSeen?,
+   * readReceipts?, typingIndicator? } with
+   * true / false / null (= follow my default).
+   */
+  @Post("privacy/activity/person/update")
+  async updateActivityPerson(
+    @Req() request: AuthenticatedRequest,
+    @Body() body: Record<string, unknown>,
+  ) {
+    const me = requireUserId(request);
+
+    const override = await this.authService.UpdateActivityOverride(
+      me,
+      requireId(body?.userId, "userId"),
+      body,
+    );
+
+    await this.chatGateway.refreshActivityPrivacy(me);
+
+    return override;
+  }
+
+  /* ==========================================================
+     IGNORING
+  ==========================================================
+   *
+   * The ignored person can still send; their direct
+   * messages are held back (never delivered, no
+   * unread count) and the ignored person isn't told.
+   */
+
+  @Post("ignores")
+  async listIgnored(@Req() request: AuthenticatedRequest) {
+    return this.authService.ListIgnored(requireUserId(request));
+  }
+
+  @Post("ignores/status")
+  async ignoreStatus(
+    @Req() request: AuthenticatedRequest,
+    @Body("userId") userId: unknown,
+  ) {
+    return {
+      ignoredByMe: await this.authService.IsIgnoring(
+        requireUserId(request),
+        requireId(userId, "userId"),
+      ),
+    };
+  }
+
+  @Post("ignores/ignore")
+  async ignore(
+    @Req() request: AuthenticatedRequest,
+    @Body("userId") userId: unknown,
+  ) {
+    const me = requireUserId(request);
+    const target = requireId(userId, "userId");
+
+    const status = await this.authService.IgnoreUser(me, target);
+
+    this.chatGateway.invalidateIgnoreCache(target);
+
+    // Only my own tabs; the other person isn't told.
+    this.chatGateway.emitToUsers([me], "ignore_updated", {
+      userId: target,
+      ...status,
+    });
+
+    return status;
+  }
+
+  /**
+   * Stop ignoring: everything held back from them
+   * moves into the normal chat as unread.
+   */
+  @Post("ignores/unignore")
+  async unignore(
+    @Req() request: AuthenticatedRequest,
+    @Body("userId") userId: unknown,
+  ) {
+    const me = requireUserId(request);
+    const target = requireId(userId, "userId");
+
+    const status = await this.authService.UnignoreUser(me, target);
+
+    this.chatGateway.invalidateIgnoreCache(target);
+
+    const released = await this.chatService.ReleaseIgnoredMessages(
+      me,
+      target,
+    );
+
+    for (const { conversationId, messages } of released) {
+      for (const message of messages) {
+        this.chatGateway.emitToUsers([me], "receive_message", message);
+      }
+
+      this.chatGateway.emitToUsers([target], "messages_delivered", {
+        conversationId,
+        recipientId: me,
+      });
+
+      await this.chatGateway.emitSidebarUpdates(conversationId);
+    }
+
+    this.chatGateway.emitToUsers([me], "ignore_updated", {
+      userId: target,
+      ...status,
+    });
+
+    return {
+      ...status,
+      released: released.reduce(
+        (total, group) => total + group.messages.length,
+        0,
+      ),
+    };
+  }
+
+  /**
+   * Messages held back from me; body.userId limits
+   * them to one sender.
+   */
+  @Post("ignores/messages")
+  async ignoredMessages(
+    @Req() request: AuthenticatedRequest,
+    @Body("userId") userId: unknown,
+  ) {
+    return this.chatService.GetIgnoredMessages(
+      requireUserId(request),
+      userId === undefined || userId === null || userId === ""
+        ? null
+        : requireId(userId, "userId"),
+    );
+  }
+
+  /* ==========================================================
      DIRECT-CHAT SUSPENSION
   ========================================================== */
 

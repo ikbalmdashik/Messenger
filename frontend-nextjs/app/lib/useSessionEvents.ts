@@ -9,6 +9,7 @@ import {
   AUTH_CHANNEL,
   broadcastAuth,
   isLoggingOut,
+  TAB_ID,
 } from "@/app/lib/session";
 
 const SOCKET_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3333";
@@ -20,11 +21,6 @@ interface SessionEventHandlers {
    */
   onSessionsChanged?: () => void;
 
-  /**
-   * A saved (non-active) account on this browser was
-   * signed out somewhere. Refresh the saved list.
-   */
-  onSavedSessionRevoked?: () => void;
 
   /**
    * React when the active session is signed out
@@ -49,21 +45,18 @@ interface SessionEventHandlers {
  */
 export const useSessionEvents = ({
   onSessionsChanged,
-  onSavedSessionRevoked,
   trackActiveSession = true,
   onRevoked,
 }: SessionEventHandlers = {}) => {
   // Latest handlers without reconnecting each render.
   const handlersRef = useRef({
     onSessionsChanged,
-    onSavedSessionRevoked,
     onRevoked,
   });
 
   useEffect(() => {
     handlersRef.current = {
       onSessionsChanged,
-      onSavedSessionRevoked,
       onRevoked,
     };
   });
@@ -140,7 +133,8 @@ export const useSessionEvents = ({
       channel = new BroadcastChannel(AUTH_CHANNEL);
 
       channel.onmessage = (event: MessageEvent) => {
-        if (!trackActiveSession) {
+        // Our own message: this tab handles it itself.
+        if (!trackActiveSession || event.data?.from === TAB_ID) {
           return;
         }
 
@@ -156,8 +150,15 @@ export const useSessionEvents = ({
       // Unsupported: the socket still covers it.
     }
 
-    socket.on("saved_session_revoked", () => {
-      handlersRef.current.onSavedSessionRevoked?.();
+    /*
+     * This browser now uses another chat profile (it
+     * was deleted or moved to another account). Load
+     * again as that profile.
+     */
+    socket.on("profile_changed", () => {
+      if (trackActiveSession && !isLoggingOut()) {
+        window.location.reload();
+      }
     });
 
     socket.on("sessions_changed", () => {

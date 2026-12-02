@@ -306,6 +306,15 @@ export class ChatService {
     }
 
     /*
+     * Messages from someone I ignore are held back;
+     * they only show in "Ignored messages".
+     */
+    query.andWhere(
+      `NOT (chat."isIgnored" = true AND chat."senderId" != :viewerId)`,
+      { viewerId: normalizedUserId },
+    );
+
+    /*
      * "Delete for me" hides single messages.
      */
     query.andWhere(
@@ -458,7 +467,10 @@ export class ChatService {
         !replyTarget ||
         replyTarget.type === "SYSTEM" ||
         replyTarget.conversationId !==
-          normalizedConversationId
+          normalizedConversationId ||
+        (replyTarget.isIgnored &&
+          replyTarget.senderId !==
+            normalizedUserId)
       ) {
         throw new BadRequestException(
           "The message you are replying to was not found.",
@@ -527,6 +539,12 @@ export class ChatService {
               normalizedUserId,
             );
 
+          /*
+           * Recipients who ignore the sender get
+           * nothing: no delivery, no unread count.
+           */
+          let isIgnored = false;
+
           if (conversation.type === "DIRECT") {
             const other = participants.find(
               (participant) =>
@@ -559,6 +577,12 @@ export class ChatService {
                   "This account is deactivated.",
                 );
               }
+
+              isIgnored =
+                await this.authService.IsIgnoring(
+                  Number(other.userId),
+                  normalizedUserId,
+                );
             }
           }
 
@@ -584,8 +608,12 @@ export class ChatService {
               message:
                 trimmedMessage,
 
-              status:
-                status || "sent",
+              // Held back: never "delivered" or "seen".
+              status: isIgnored
+                ? "sent"
+                : status || "sent",
+
+              isIgnored,
 
               replyToMessageId:
                 normalizedReplyId,
@@ -608,7 +636,9 @@ export class ChatService {
            * Every recipient now has one more
            * unread message.
            */
-          for (const recipient of recipientParticipants) {
+          for (const recipient of isIgnored
+            ? []
+            : recipientParticipants) {
             recipient.unreadCount =
               Number(recipient.unreadCount || 0) +
               1;
@@ -627,6 +657,8 @@ export class ChatService {
           return {
             savedMessage,
 
+            isIgnored,
+
             recipientIds:
               recipientParticipants.map(
                 (participant) =>
@@ -643,6 +675,9 @@ export class ChatService {
         ),
 
       senderId: normalizedUserId,
+
+      /** true: only the sender may receive it. */
+      isIgnored: result.isIgnored,
 
       recipientIds: result.recipientIds,
     };
@@ -1085,29 +1120,65 @@ export class ChatService {
   async MarkMessagesSeen(
     conversationId: number,
     readerId: number,
-  ): Promise<number> {
-    const result =
-      await this.messageRepository
-        .createQueryBuilder()
-        .update(ChatMessageEntity)
-        .set({ status: "seen" })
-        .where(
-          `"conversationId" = :conversationId`,
-          {
-            conversationId:
-              Number(conversationId),
-          },
-        )
-        .andWhere(
-          `"senderId" != :readerId`,
-          {
-            readerId: Number(readerId),
-          },
-        )
-        .andWhere(`"status" != 'seen'`)
-        .execute();
+    /**
+     * Per-person read receipts: only these
+     * senders, or everyone but these.
+     */
+    filter: {
+      onlySenders?: number[];
+      exceptSenders?: number[];
+    } = {},
+  ): Promise<{ count: number; senderIds: number[] }> {
+    const query = this.messageRepository
+      .createQueryBuilder()
+      .update(ChatMessageEntity)
+      .set({ status: "seen" })
+      .where(
+        `"conversationId" = :conversationId`,
+        {
+          conversationId:
+            Number(conversationId),
+        },
+      )
+      .andWhere(
+        `"senderId" != :readerId`,
+        {
+          readerId: Number(readerId),
+        },
+      )
+      .andWhere(`"status" != 'seen'`)
+      .andWhere(`"isIgnored" = false`);
 
-    return result.affected ?? 0;
+    if (filter.onlySenders) {
+      if (filter.onlySenders.length === 0) {
+        return { count: 0, senderIds: [] };
+      }
+
+      query.andWhere(`"senderId" IN (:...only)`, {
+        only: filter.onlySenders,
+      });
+    }
+
+    if (filter.exceptSenders?.length) {
+      query.andWhere(`"senderId" NOT IN (:...except)`, {
+        except: filter.exceptSenders,
+      });
+    }
+
+    const result = await query
+      .returning(["senderId"])
+      .execute();
+
+    const rows = (result.raw ?? []) as Array<{
+      senderId: number;
+    }>;
+
+    return {
+      count: result.affected ?? rows.length,
+      senderIds: [
+        ...new Set(rows.map((row) => Number(row.senderId))),
+      ],
+    };
   }
 
   /**
@@ -1126,6 +1197,7 @@ export class ChatService {
         UPDATE "chat_messages" AS m
         SET "status" = 'delivered'
         WHERE m."status" = 'sent'
+          AND m."isIgnored" = false
           AND m."senderId" != $1
           AND m."conversationId" IN (
             SELECT p."conversationId"
@@ -1149,6 +1221,216 @@ export class ChatService {
         ),
       ),
     ];
+  }
+
+  /* ==========================================================
+     IGNORED MESSAGES
+  ========================================================== */
+
+  /**
+   * If this message is held back from someone
+   * (they ignore the sender), return their ID so
+   * live updates can skip them.
+   */
+  async GetIgnoringRecipientId(
+    messageId: number,
+  ): Promise<number | null> {
+    const message =
+      await this.messageRepository.findOne({
+        where: { messageId: Number(messageId) },
+        select: {
+          messageId: true,
+          conversationId: true,
+          senderId: true,
+          isIgnored: true,
+        },
+      });
+
+    if (!message?.isIgnored) {
+      return null;
+    }
+
+    const other =
+      await this.participantRepository
+        .createQueryBuilder("participant")
+        .where(
+          "participant.conversationId = :conversationId",
+          { conversationId: message.conversationId },
+        )
+        .andWhere(
+          "participant.userId != :senderId",
+          { senderId: message.senderId },
+        )
+        .getOne();
+
+    return other ? Number(other.userId) : null;
+  }
+
+  /**
+   * Messages held back from `userId`, newest first,
+   * optionally only from one sender.
+   */
+  async GetIgnoredMessages(
+    userId: number,
+    fromUserId?: number | null,
+  ) {
+    const query = this.messageRepository
+      .createQueryBuilder("chat")
+      .innerJoin(
+        ConversationParticipantEntity,
+        "me",
+        `me."conversationId" = chat."conversationId" AND me."userId" = :userId`,
+        { userId: Number(userId) },
+      )
+      .where(`chat."isIgnored" = true`)
+      .andWhere(`chat."senderId" != :userId`, {
+        userId: Number(userId),
+      })
+      .andWhere(
+        `(me."clearedAt" IS NULL OR chat."createdAt" > me."clearedAt")`,
+      )
+      .andWhere(
+        `NOT EXISTS (
+          SELECT 1 FROM "message_hidden" hidden
+          WHERE hidden."messageId" = chat."messageId"
+            AND hidden."userId" = :userId
+        )`,
+        { userId: Number(userId) },
+      );
+
+    if (fromUserId) {
+      query.andWhere(`chat."senderId" = :fromUserId`, {
+        fromUserId: Number(fromUserId),
+      });
+    }
+
+    const messages = await query
+      .orderBy("chat.createdAt", "DESC")
+      .addOrderBy("chat.messageId", "DESC")
+      .take(500)
+      .getMany();
+
+    const serialized =
+      await this.serializeMessages(messages);
+
+    const senderIds = [
+      ...new Set(messages.map((m) => Number(m.senderId))),
+    ];
+
+    const senders =
+      senderIds.length > 0
+        ? await this.userRepository.find({
+            where: { userId: In(senderIds) },
+            select: {
+              userId: true,
+              fullName: true,
+              publicId: true,
+            },
+          })
+        : [];
+
+    const byId = new Map(
+      senders.map((sender) => [Number(sender.userId), sender]),
+    );
+
+    return serialized.map((message) => {
+      const sender = byId.get(Number(message.senderId));
+
+      return {
+        ...message,
+        senderName: sender?.fullName ?? "Unknown",
+        senderPublicId: sender?.publicId ?? null,
+      };
+    });
+  }
+
+  /**
+   * Stop holding back `fromUserId`'s messages to
+   * `userId`: they go into the normal chat as
+   * unread. Returns them per conversation.
+   */
+  async ReleaseIgnoredMessages(
+    userId: number,
+    fromUserId: number,
+  ): Promise<
+    Array<{
+      conversationId: number;
+      messages: SerializedMessage[];
+    }>
+  > {
+    const held = await this.messageRepository
+      .createQueryBuilder("chat")
+      .innerJoin(
+        ConversationParticipantEntity,
+        "me",
+        `me."conversationId" = chat."conversationId" AND me."userId" = :userId`,
+        { userId: Number(userId) },
+      )
+      .where(`chat."isIgnored" = true`)
+      .andWhere(`chat."senderId" = :fromUserId`, {
+        fromUserId: Number(fromUserId),
+      })
+      .orderBy("chat.createdAt", "ASC")
+      .getMany();
+
+    if (held.length === 0) {
+      return [];
+    }
+
+    await this.messageRepository.update(
+      { messageId: In(held.map((m) => m.messageId)) },
+      // The receiver is online right now.
+      { isIgnored: false, status: "delivered" },
+    );
+
+    const byConversation = new Map<
+      number,
+      ChatMessageEntity[]
+    >();
+
+    for (const message of held) {
+      message.isIgnored = false;
+      message.status = "delivered";
+
+      const list =
+        byConversation.get(message.conversationId) ?? [];
+      list.push(message);
+      byConversation.set(message.conversationId, list);
+    }
+
+    const result: Array<{
+      conversationId: number;
+      messages: SerializedMessage[];
+    }> = [];
+
+    for (const [conversationId, messages] of byConversation) {
+      const visible = messages.filter((m) => !m.isDeleted);
+
+      if (visible.length > 0) {
+        await this.participantRepository
+          .createQueryBuilder()
+          .update(ConversationParticipantEntity)
+          .set({
+            unreadCount: () =>
+              `"unreadCount" + ${visible.length}`,
+            isHidden: false,
+          })
+          .where(`"conversationId" = :conversationId`, {
+            conversationId,
+          })
+          .andWhere(`"userId" = :userId`, {
+            userId: Number(userId),
+          })
+          .execute();
+      }
+
+      result.push({
+        conversationId,
+        messages: await this.serializeMessages(messages),
+      });
+    }
+
+    return result;
   }
 
   /* ==========================================================
@@ -1190,6 +1472,31 @@ export class ChatService {
     return rows.map((row) =>
       Number(row.userId),
     );
+  }
+
+  /**
+   * Users who have a 1:1 (DIRECT) chat with userId.
+   */
+  async GetDirectContactIds(
+    userId: number,
+  ): Promise<number[]> {
+    const rows: Array<{ userId: number }> =
+      await this.dataSource.query(
+        `
+          SELECT DISTINCT other."userId" AS "userId"
+          FROM "conversation_participants" mine
+          JOIN "conversations" c
+            ON c."conversationId" = mine."conversationId"
+           AND c."type" = 'DIRECT'
+          JOIN "conversation_participants" other
+            ON other."conversationId" = mine."conversationId"
+           AND other."userId" != mine."userId"
+          WHERE mine."userId" = $1
+        `,
+        [Number(userId)],
+      );
+
+    return rows.map((row) => Number(row.userId));
   }
 
   async SharesConversation(

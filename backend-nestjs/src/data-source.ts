@@ -11,7 +11,8 @@ export const AppDataSource = new DataSource({
 
   synchronize: false,
 
-  logging: true,
+  logging:
+    process.env.DB_LOG_QUERIES === 'true' ? true : ['error', 'warn'],
 
   entities: ['src/**/*.entity{.ts,.js}'],
 

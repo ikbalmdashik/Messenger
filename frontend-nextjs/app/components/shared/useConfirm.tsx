@@ -2,9 +2,16 @@
 
 import React, { useCallback, useRef, useState } from "react";
 
-import { AlertDialog, Box, Button, Flex, Text } from "@radix-ui/themes";
+import { AlertDialog, Box } from "@radix-ui/themes";
 
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, TriangleAlert, type LucideIcon } from "lucide-react";
+
+import { SettingsItem } from "../settings/ui";
+import {
+  DialogHeader,
+  DialogTone,
+  inferDialogIcon,
+} from "./DialogParts";
 
 /**
  * One changed value shown as "Label: before → after".
@@ -27,6 +34,12 @@ export interface ConfirmOptions {
 
   confirmLabel?: string;
   danger?: boolean;
+
+  /** Header icon; picked from the title/label when omitted. */
+  icon?: LucideIcon;
+
+  /** Icon badge color; "danger" when `danger`, else accent. */
+  tone?: DialogTone;
 }
 
 const EMPTY = "Not set";
@@ -46,6 +59,52 @@ export const changed = (
 
   return before === after ? [] : [{ label, from: before, to: after }];
 };
+
+/**
+ * "Label: before → after" rows, one per change.
+ */
+export const ChangeList: React.FC<{
+  changes: ChangeItem[];
+  /** A row after the changes, in the same card (e.g. "Next"). */
+  action?: React.ReactNode;
+}> = ({ changes, action }) => (
+  // Same rows and dividers as the Settings cards, on the
+  // input-field background so it sits well in a dialog.
+  <div className="settings-group change-list max-h-72 overflow-y-auto text-left">
+    {changes.map((change, index) => (
+      <div
+        key={`${change.label}-${index}`}
+        // Like a Settings row: label left, the change right.
+        className="flex min-h-[40px] items-center justify-between gap-3 px-3.5 py-2"
+      >
+        <span className="shrink-0 text-sm text-[var(--gray-12)]">
+          {change.label}
+        </span>
+
+        <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-right text-sm">
+          <span
+            className={`min-w-0 break-words text-[var(--gray-9)] ${
+              change.from === EMPTY ? "italic" : "line-through"
+            }`}
+          >
+            {change.from}
+          </span>
+          <ArrowRight size={14} className="shrink-0 text-[var(--accent-11)]" />
+          <span
+            className={`min-w-0 break-words font-medium ${
+              change.to === EMPTY
+                ? "italic text-[var(--gray-10)]"
+                : "text-[var(--gray-12)]"
+            }`}
+          >
+            {change.to}
+          </span>
+        </span>
+      </div>
+    ))}
+    {action}
+  </div>
+);
 
 /**
  * Promise-based confirmation dialog.
@@ -76,6 +135,17 @@ export const useConfirm = () => {
     });
   }, []);
 
+  /** The confirm action as a Settings row. */
+  const confirmRow = (
+    <SettingsItem
+      icon={options?.danger ? <TriangleAlert size={16} /> : <ArrowRight size={16} />}
+      label={options?.confirmLabel ?? "Confirm"}
+      danger={options?.danger}
+      chevron={false}
+      onClick={() => settle(true)}
+    />
+  );
+
   const confirmDialog = (
     <AlertDialog.Root
       open={options !== null}
@@ -85,77 +155,46 @@ export const useConfirm = () => {
         }
       }}
     >
-      <AlertDialog.Content maxWidth="460px">
-        <AlertDialog.Title>{options?.title}</AlertDialog.Title>
+      <AlertDialog.Content maxWidth="440px">
+        <DialogHeader
+          icon={
+            options?.icon ??
+            inferDialogIcon(
+              `${options?.title ?? ""} ${options?.confirmLabel ?? ""}`,
+              options?.danger,
+            )
+          }
+          tone={options?.tone ?? (options?.danger ? "danger" : "accent")}
+          title={options?.title}
+          description={options?.description}
+        />
 
-        {options?.description && (
-          <AlertDialog.Description size="2" color="gray">
-            {options.description}
-          </AlertDialog.Description>
-        )}
-
-        {options?.changes && options.changes.length > 0 && (
-          <Box
-            mt="3"
-            className="max-h-72 overflow-y-auto rounded-md border border-[var(--gray-a4)]"
-          >
-            {options.changes.map((change, index) => (
-              <Box
-                key={`${change.label}-${index}`}
-                px="3"
-                py="2"
-                className={
-                  index > 0 ? "border-t border-[var(--gray-a3)]" : undefined
-                }
-              >
-                <Text size="1" weight="bold" color="gray" as="div">
-                  {change.label}
-                </Text>
-
-                <Flex align="center" gap="2" wrap="wrap">
-                  <Text
-                    size="2"
-                    color="gray"
-                    className={
-                      change.from === EMPTY ? "italic" : "line-through"
-                    }
-                  >
-                    {change.from}
-                  </Text>
-                  <ArrowRight size={13} className="shrink-0 text-[var(--gray-9)]" />
-                  <Text
-                    size="2"
-                    weight="medium"
-                    className={change.to === EMPTY ? "italic" : undefined}
-                  >
-                    {change.to}
-                  </Text>
-                </Flex>
-              </Box>
-            ))}
-          </Box>
-        )}
-
-        {options?.consequences && options.consequences.length > 0 && (
-          <ul className="mt-3 list-disc space-y-1 pl-5 text-sm">
-            {options.consequences.map((item, index) => (
-              <li key={index}>{item}</li>
-            ))}
-          </ul>
-        )}
-
-        <Flex gap="3" mt="4" justify="end">
-          <Button variant="soft" color="gray" onClick={() => settle(false)}>
-            Cancel
-          </Button>
-
-          <Button
-            color={options?.danger ? "red" : undefined}
-            onClick={() => settle(true)}
-          >
-            {options?.confirmLabel ?? "Confirm"}
-          </Button>
-        </Flex>
+        {/* Settings look: what changes / happens, then the
+            action, all as rows in one card. */}
+        <Box mt="5" className="text-left">
+          {options?.changes && options.changes.length > 0 ? (
+            <ChangeList changes={options.changes} action={confirmRow} />
+          ) : (
+            <div className="settings-group change-list">
+              {options?.consequences?.map((item, index) => (
+                <div
+                  key={index}
+                  className="flex items-start gap-2.5 px-3.5 py-2.5 text-sm text-[var(--gray-12)]"
+                  style={{ "--divider-inset": "0.875rem" } as React.CSSProperties}
+                >
+                  <span
+                    aria-hidden
+                    className={`mt-[7px] size-1.5 shrink-0 rounded-full ${
+                      options?.danger ? "bg-[var(--red-9)]" : "bg-[var(--accent-9)]"
+                    }`}
+                  />
+                  <span className="min-w-0 flex-1 text-pretty">{item}</span>
+                </div>
+              ))}
+              {confirmRow}
+            </div>
+          )}
+        </Box>
       </AlertDialog.Content>
     </AlertDialog.Root>
   );

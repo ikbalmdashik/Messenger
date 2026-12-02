@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import {
   Avatar,
   Box,
+  Button,
   Flex,
   IconButton,
   ScrollArea,
@@ -19,6 +20,8 @@ import {
   ArrowLeft,
   BadgeCheck,
   Ban,
+  Eye,
+  EyeOff,
   Globe,
   GraduationCap,
   Info,
@@ -28,6 +31,7 @@ import {
   MapPin,
   Phone,
   ShieldCheck,
+  EyeClosed,
   TimerOff,
   TimerReset,
   Trash2,
@@ -37,15 +41,19 @@ import {
 import API_ENDPOINTS, {
   BlockStatus,
   DirectSuspensionStatus,
+  IgnoreStatus,
   GetUserByPublicIdResponse,
 } from "@/app/routes/api";
 import { getErrorMessage } from "@/app/lib/apiError";
 import {
   BLOCK_UPDATED_EVENT,
+  IGNORE_UPDATED_EVENT,
   SUSPENSION_UPDATED_EVENT,
 } from "@/app/lib/chatEvents";
+import SettingsLink from "@/app/lib/settingsLink";
 import { activeUntil, formatUntil } from "@/app/lib/suspension";
 import SuspendDialog from "../shared/SuspendDialog";
+import PersonActivityPrivacy from "../shared/PersonActivityPrivacy";
 import useConfirm from "../../shared/useConfirm";
 import { HighlightAction, Section } from "../shared/PanelParts";
 
@@ -104,7 +112,7 @@ const Rightbar: React.FC<RightbarProps> = ({
   const [loading, setLoading] = useState(false);
 
   const [busy, setBusy] = useState<
-    "block" | "delete" | "suspend" | null
+    "block" | "delete" | "suspend" | "ignore" | null
   >(null);
 
   const [suspension, setSuspension] =
@@ -127,10 +135,26 @@ const Rightbar: React.FC<RightbarProps> = ({
       }
     };
 
+    const handleIgnoreUpdated = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ userId: number; ignoredByMe: boolean }>
+      ).detail;
+
+      if (Number(detail?.userId) === Number(receiverId)) {
+        setProfile((current) =>
+          current
+            ? { ...current, ignoredByMe: Boolean(detail.ignoredByMe) }
+            : current,
+        );
+      }
+    };
+
     window.addEventListener(BLOCK_UPDATED_EVENT, handleBlockUpdated);
+    window.addEventListener(IGNORE_UPDATED_EVENT, handleIgnoreUpdated);
 
     return () => {
       window.removeEventListener(BLOCK_UPDATED_EVENT, handleBlockUpdated);
+      window.removeEventListener(IGNORE_UPDATED_EVENT, handleIgnoreUpdated);
     };
   }, [receiverId]);
 
@@ -227,6 +251,73 @@ const Rightbar: React.FC<RightbarProps> = ({
     } catch (error) {
       toast.error(
         getErrorMessage(error, blocking ? "Couldn't block." : "Couldn't unblock."),
+      );
+    } finally {
+      setBusy(null);
+    }
+  }, [profile, confirm]);
+
+  const toggleIgnore = useCallback(async () => {
+    if (!profile) {
+      return;
+    }
+
+    const ignoring = !profile.ignoredByMe;
+
+    const ok = await confirm(
+      ignoring
+        ? {
+            title: `Ignore ${profile.fullName}?`,
+            consequences: [
+              "They can still send you messages, but you won't get them or be notified.",
+              "Their messages stay \"Sent\", never \"Delivered\" or \"Seen\". They aren't told.",
+              "You can read them any time in Settings → Ignored.",
+            ],
+            confirmLabel: "Ignore",
+            danger: true,
+          }
+        : {
+            title: `Stop ignoring ${profile.fullName}?`,
+            consequences: [
+              "Messages you ignored from them move into your chat as unread.",
+              "New messages are delivered as usual.",
+            ],
+            confirmLabel: "Stop ignoring",
+          },
+    );
+
+    if (!ok) {
+      return;
+    }
+
+    try {
+      setBusy("ignore");
+
+      const response = await axios.post<IgnoreStatus>(
+        ignoring ? API_ENDPOINTS.IgnoreUser : API_ENDPOINTS.UnignoreUser,
+        { userId: profile.userId },
+        { withCredentials: true },
+      );
+
+      setProfile((current) =>
+        current
+          ? { ...current, ignoredByMe: response.data.ignoredByMe }
+          : current,
+      );
+
+      toast.success(
+        ignoring
+          ? `You're ignoring ${profile.fullName}.`
+          : response.data.released
+            ? `Stopped ignoring ${profile.fullName}. ${response.data.released} message(s) moved to your chat.`
+            : `Stopped ignoring ${profile.fullName}.`,
+      );
+    } catch (error) {
+      toast.error(
+        getErrorMessage(
+          error,
+          ignoring ? "Couldn't ignore." : "Couldn't stop ignoring.",
+        ),
       );
     } finally {
       setBusy(null);
@@ -579,6 +670,33 @@ const Rightbar: React.FC<RightbarProps> = ({
               />
             </Flex>
 
+            {/* IGNORE MESSAGES */}
+
+            <Flex direction="column" gap="1">
+              <Button
+                variant="soft"
+                color={profile.ignoredByMe ? "gray" : "orange"}
+                disabled={busy !== null || profile.blockedByMe || profile.blockedMe}
+                loading={busy === "ignore"}
+                onClick={() => void toggleIgnore()}
+              >
+                {profile.ignoredByMe ? <Eye size={15} /> : <EyeOff size={15} />}
+                {profile.ignoredByMe ? "Stop ignoring messages" : "Ignore messages"}
+              </Button>
+
+              {profile.ignoredByMe && (
+                <Text size="1" color="gray" align="center">
+                  New messages from them are held back.{" "}
+                  <SettingsLink
+                    tab="ignored"
+                    className="text-[var(--accent-11)] hover:underline"
+                  >
+                    View ignored messages
+                  </SettingsLink>
+                </Text>
+              )}
+            </Flex>
+
             <Separator size="4" />
 
             {/* CONTACT */}
@@ -698,6 +816,20 @@ const Rightbar: React.FC<RightbarProps> = ({
                 </Text>
               )}
             </Section>
+
+            {/* MY ACTIVITY PRIVACY FOR THIS PERSON */}
+
+            {!profile.blockedByMe && !profile.blockedMe && (
+              <Section
+                icon={<EyeClosed size={15} />}
+                title="My activity status for them"
+              >
+                <PersonActivityPrivacy
+                  userId={profile.userId}
+                  name={profile.fullName}
+                />
+              </Section>
+            )}
           </Flex>
         )}
       </ScrollArea>

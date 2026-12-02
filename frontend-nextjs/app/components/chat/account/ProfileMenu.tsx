@@ -8,6 +8,7 @@ import { toast } from "sonner";
 
 import {
   Avatar,
+  Badge,
   Box,
   DropdownMenu,
   Flex,
@@ -16,17 +17,17 @@ import {
 } from "@radix-ui/themes";
 
 import {
+  ArrowLeftRight,
   ExternalLink,
   LogOut,
   Settings,
   UserPlus,
   Users,
-  X,
 } from "lucide-react";
 
 import API_ENDPOINTS, {
-  SavedAccount,
-  SavedAccountsResponse,
+  ChatProfileSummary,
+  MailAccount,
 } from "@/app/routes/api";
 import Routes from "@/app/routes/routes";
 import { getErrorMessage } from "@/app/lib/apiError";
@@ -34,35 +35,58 @@ import { initialsOf } from "@/app/lib/profile";
 import { broadcastAuth, logoutAndRedirect } from "@/app/lib/session";
 import useConfirm from "@/app/components/shared/useConfirm";
 import useSessionEvents from "@/app/lib/useSessionEvents";
+import {
+  SettingsDialog,
+  SettingsGroup,
+  SettingsItem,
+} from "@/app/components/settings/ui";
+import CreateProfileDialog from "@/app/components/settings/CreateProfileDialog";
+import ClaimProfileDialog from "@/app/components/settings/ClaimProfileDialog";
+import useVerification from "@/app/components/settings/useVerification";
 
-const MAX_ACCOUNTS = 5;
+/** Same limit as the server (per mail account). */
+const MAX_PROFILES = 10;
 
 interface ProfileMenuProps {
   onNewGroup: () => void;
 }
 
 /**
- * The sidebar's profile button. Everything account
- * related lives behind it: profile, settings, new
- * group, switching accounts and logging out.
+ * The sidebar's profile button: the chat profile in
+ * use, settings, switching chat profile (in a dialog)
+ * and logging out.
  */
 const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNewGroup }) => {
-  const [accounts, setAccounts] = useState<SavedAccount[]>([]);
+  const [profiles, setProfiles] = useState<ChatProfileSummary[]>([]);
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
+  const [switchOpen, setSwitchOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [claimOpen, setClaimOpen] = useState(false);
+  /** Sign-in email, for the password check before creating. */
+  const [accountEmail, setAccountEmail] = useState<string | null>(null);
+
+  const { verify, verificationModal } = useVerification(accountEmail);
+
+  const loadAccountEmail = useCallback(() => {
+    axios
+      .post<MailAccount>(API_ENDPOINTS.Account, {}, { withCredentials: true })
+      .then(({ data }) => setAccountEmail(data.email))
+      .catch(() => undefined);
+  }, []);
 
   const { confirm, confirmDialog } = useConfirm();
 
   const load = useCallback(async () => {
     try {
-      const response = await axios.post<SavedAccountsResponse>(
-        API_ENDPOINTS.SavedAccounts,
+      const response = await axios.post<ChatProfileSummary[]>(
+        API_ENDPOINTS.Profiles,
         {},
         { withCredentials: true },
       );
 
-      setAccounts(response.data?.accounts ?? []);
+      setProfiles(Array.isArray(response.data) ? response.data : []);
     } catch (error) {
-      console.log("Failed to load accounts:", error);
+      console.log("Failed to load chat profiles:", error);
     }
   }, []);
 
@@ -71,86 +95,42 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNewGroup }) => {
   }, [load]);
 
   /*
-   * Live: this account logged out in another tab or
-   * device -> reload, and the chat page shows
-   * "Authentication required"; a saved account
-   * logged out -> refresh the list.
+   * Live: logged out in another tab or device ->
+   * reload (the page shows "Authentication required").
    */
   useSessionEvents({
-    onSavedSessionRevoked: () => void load(),
     onSessionsChanged: () => void load(),
   });
 
+  const active = profiles.find((profile) => profile.isActive) ?? null;
 
-  const active = accounts.find((account) => account.isActive) ?? null;
-  const others = accounts.filter((account) => !account.isActive);
-
-  const switchTo = async (account: SavedAccount) => {
-    if (!account.isSignedIn) {
-      // Needs a password: the login page lists it.
-      window.location.assign(`${Routes.Login}?addAccount=1`);
-      return;
-    }
-
+  const switchTo = async (profile: ChatProfileSummary) => {
     try {
-      setBusyUserId(account.userId);
+      setBusyUserId(profile.userId);
 
       await axios.post(
-        API_ENDPOINTS.SwitchAccount,
-        { userId: account.userId },
+        API_ENDPOINTS.SwitchProfile,
+        { userId: profile.userId },
         { withCredentials: true },
       );
 
       broadcastAuth("ACCOUNT_SWITCHED");
+      // Full load: chat sockets connect as this profile.
       window.location.assign(Routes.Chat);
     } catch (error) {
-      toast.error(getErrorMessage(error, "Couldn't switch account."));
-      void load();
-    } finally {
+      toast.error(getErrorMessage(error, "Couldn't switch profile."));
       setBusyUserId(null);
-    }
-  };
-
-  const signOutOther = async (account: SavedAccount) => {
-    const ok = await confirm({
-      title: `Sign out ${account.fullName}?`,
-      description: `${account.email} will be signed out of this browser. You'll keep chatting as ${active?.fullName ?? "your current account"}.`,
-      confirmLabel: "Sign out",
-      danger: true,
-    });
-
-    if (!ok) {
-      return;
-    }
-
-    try {
-      setBusyUserId(account.userId);
-
-      await axios.post(
-        API_ENDPOINTS.RemoveSavedAccount,
-        { userId: account.userId },
-        { withCredentials: true },
-      );
-
-      toast.success(`${account.fullName} was signed out.`);
       void load();
-    } catch (error) {
-      toast.error(getErrorMessage(error, "Couldn't sign out."));
-    } finally {
-      setBusyUserId(null);
     }
   };
 
   const logout = async () => {
     const ok = await confirm({
       title: "Log out?",
-      description: active
-        ? `You'll be logged out of ${active.fullName} (${active.email}).`
-        : "You'll be logged out of this account.",
-      consequences:
-        others.some((account) => account.isSignedIn)
-          ? ["Your other signed-in accounts stay signed in. Pick one on the sign-in page to continue."]
-          : undefined,
+      description:
+        profiles.length > 1
+          ? "You'll be logged out of your account and all its chat profiles on this browser."
+          : "You'll be logged out on this browser.",
       confirmLabel: "Log out",
       danger: true,
     });
@@ -242,74 +222,18 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNewGroup }) => {
           New group
         </DropdownMenu.Item>
 
-        {/* OTHER ACCOUNTS */}
-
-        {others.length > 0 && (
-          <>
-            <DropdownMenu.Separator />
-            <DropdownMenu.Label>Switch account</DropdownMenu.Label>
-
-            {others.map((account) => (
-              <DropdownMenu.Item
-                key={account.userId}
-                disabled={busyUserId !== null}
-                onSelect={() => void switchTo(account)}
-                style={{ height: "auto", paddingTop: 6, paddingBottom: 6 }}
-              >
-                <Flex align="center" gap="2" width="100%">
-                  <Avatar
-                    size="1"
-                    radius="full"
-                    fallback={initialsOf(account.fullName)}
-                  />
-
-                  <Box className="min-w-0 flex-1">
-                    <Text size="2" className="block truncate">
-                      {account.fullName}
-                    </Text>
-                    <Text size="1" className="block truncate opacity-70">
-                      {account.isSignedIn
-                        ? `@${account.publicId}`
-                        : "Password needed"}
-                    </Text>
-                  </Box>
-
-                  {account.isSignedIn && (
-                    <IconButton
-                      size="1"
-                      variant="ghost"
-                      color="gray"
-                      aria-label={`Sign out ${account.fullName}`}
-                      // The menu item clicks itself on pointer-up
-                      // when it missed the pointer-down, which
-                      // also switched to the account being
-                      // signed out. Stop both.
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onPointerUp={(event) => event.stopPropagation()}
-                      onKeyDown={(event) => event.stopPropagation()}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        void signOutOther(account);
-                      }}
-                    >
-                      <X size={13} />
-                    </IconButton>
-                  )}
-                </Flex>
-              </DropdownMenu.Item>
-            ))}
-          </>
-        )}
+        <DropdownMenu.Separator />
 
         <DropdownMenu.Item
-          disabled={accounts.length >= MAX_ACCOUNTS}
-          onSelect={() =>
-            window.location.assign(`${Routes.Login}?addAccount=1`)
-          }
+          // After the menu closes, so the dialog gets focus.
+          onSelect={() => {
+            void load();
+            loadAccountEmail();
+            setTimeout(() => setSwitchOpen(true), 0);
+          }}
         >
-          <UserPlus size={15} />
-          Add another account
+          <ArrowLeftRight size={15} />
+          Switch profile
         </DropdownMenu.Item>
 
         <DropdownMenu.Separator />
@@ -325,6 +249,92 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNewGroup }) => {
     </DropdownMenu.Root>
 
     {confirmDialog}
+
+    {switchOpen && (
+      <SettingsDialog
+        icon={ArrowLeftRight}
+        title="Switch profile"
+        description="Chat profiles of this account. Pick one to use it here."
+        onClose={() => setSwitchOpen(false)}
+      >
+        {/* One grouped list, like a Settings sub-menu; in use first. */}
+        <SettingsGroup title="Your chat profiles">
+          {[...profiles]
+            .sort((x, y) => Number(y.isActive) - Number(x.isActive))
+            .map((profile) => (
+              <SettingsItem
+                key={profile.userId}
+                icon={
+                  <Avatar
+                    size="2"
+                    radius="full"
+                    color="sky"
+                    variant="soft"
+                    fallback={initialsOf(profile.fullName)}
+                  />
+                }
+                iconSize="md"
+                label={profile.fullName}
+                hint={profile.isDeactivated ? "Deactivated" : undefined}
+                loading={busyUserId === profile.userId}
+                disabled={busyUserId !== null}
+                value={`@${profile.publicId}`}
+                trailing={
+                  profile.isActive ? (
+                    <Flex align="center" gap="2" className="min-w-0">
+                      <Text size="2" color="gray" className="truncate">
+                        @{profile.publicId}
+                      </Text>
+                      <Badge color="green" variant="soft" radius="full">
+                        In use
+                      </Badge>
+                    </Flex>
+                  ) : undefined
+                }
+                onClick={
+                  profile.isActive ? undefined : () => void switchTo(profile)
+                }
+              />
+            ))}
+        </SettingsGroup>
+
+        <SettingsGroup
+          title="Add a profile"
+          footer={
+            profiles.length >= MAX_PROFILES
+              ? `An account can have up to ${MAX_PROFILES} chat profiles.`
+              : undefined
+          }
+        >
+          <SettingsItem
+            icon={<UserPlus size={16} />}
+            label="Create new profile"
+            disabled={busyUserId !== null || profiles.length >= MAX_PROFILES}
+            // Opens on top; closing it returns to this list.
+            onClick={() => setCreateOpen(true)}
+          />
+          <SettingsItem
+            icon={<ArrowLeftRight size={16} />}
+            label="Add existing account"
+            disabled={busyUserId !== null || profiles.length >= MAX_PROFILES}
+            onClick={() => setClaimOpen(true)}
+          />
+        </SettingsGroup>
+      </SettingsDialog>
+    )}
+
+    {createOpen && (
+      <CreateProfileDialog onClose={() => setCreateOpen(false)} verify={verify} />
+    )}
+
+    {claimOpen && (
+      <ClaimProfileDialog
+        title="Add existing account"
+        onClose={() => setClaimOpen(false)}
+      />
+    )}
+
+    {verificationModal}
     </>
   );
 };

@@ -119,6 +119,19 @@ export class ChatMessageEntity {
   })
   isDeleted: boolean;
 
+  /**
+   * DIRECT chats: the recipient ignores the sender.
+   * The message is held back (stays "sent") and only
+   * shows in the recipient's "Ignored messages" until
+   * they stop ignoring the sender. Never sent to
+   * clients, so the sender can't tell.
+   */
+  @Column({
+    type: "boolean",
+    default: false,
+  })
+  isIgnored: boolean;
+
   @OneToMany(
     () => MessageReactionEntity,
     (reaction) => reaction.message,

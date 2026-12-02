@@ -5,17 +5,15 @@ import React, { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import { toast } from "sonner";
 
-import {
-  Badge,
-  Box,
-  Button,
-  Flex,
-  Select,
-  Separator,
-  Text,
-} from "@radix-ui/themes";
+import { Badge, Flex } from "@radix-ui/themes";
 
-import { ChevronDown, ChevronUp, Users } from "lucide-react";
+import {
+  MessageSquare,
+  Pencil,
+  RotateCcw,
+  UserPlus,
+  Users,
+} from "lucide-react";
 
 import API_ENDPOINTS, {
   GroupInviteLevel,
@@ -27,11 +25,23 @@ import API_ENDPOINTS, {
 } from "@/app/routes/api";
 import { getErrorMessage } from "@/app/lib/apiError";
 
-import { Muted, SettingRow, SettingsCard } from "./ui";
+import {
+  choiceLabel,
+  INVITE_CHOICES,
+  LEVEL_CHOICES,
+} from "./options";
+import {
+  ChoiceList,
+  OptionValue,
+  SettingsGroup,
+  SettingsItem,
+  SettingsPage,
+  useSubPage,
+} from "./ui";
 import { changed, ChangeItem, ConfirmOptions } from "../shared/useConfirm";
 
 const levelLabel = (level: PermissionLevel) =>
-  level === "ALL" ? "All members" : "Only admins";
+  choiceLabel(LEVEL_CHOICES, level);
 
 const permissionChanges = (
   from: GroupPermissions,
@@ -44,42 +54,32 @@ const permissionChanges = (
 const PERMISSION_ROWS: {
   key: keyof GroupPermissions;
   label: string;
+  /** "Who can … ?" */
+  verb: string;
+  icon: React.ReactNode;
 }[] = [
-  { key: "sendMessages", label: "Send messages" },
-  { key: "addMembers", label: "Add members" },
-  { key: "editInfo", label: "Edit group name & description" },
+  {
+    key: "sendMessages",
+    label: "Send messages",
+    verb: "send messages",
+    icon: <MessageSquare size={16} />,
+  },
+  {
+    key: "addMembers",
+    label: "Add members",
+    verb: "add members",
+    icon: <UserPlus size={16} />,
+  },
+  {
+    key: "editInfo",
+    label: "Edit group info",
+    verb: "edit the name & description",
+    icon: <Pencil size={16} />,
+  },
 ];
 
-const INVITE_OPTIONS: { value: GroupInviteLevel; label: string }[] = [
-  { value: "EVERYONE", label: "Everyone" },
-  { value: "CONTACTS", label: "People I chat with" },
-  { value: "NOBODY", label: "Nobody" },
-];
-
-const LevelSelect = ({
-  value,
-  onChange,
-  disabled,
-}: {
-  value: PermissionLevel;
-  onChange: (value: PermissionLevel) => void;
-  disabled?: boolean;
-}) => (
-  <Select.Root
-    value={value}
-    onValueChange={(next) => onChange(next as PermissionLevel)}
-    disabled={disabled}
-  >
-    <Select.Trigger className="w-40" />
-    <Select.Content>
-      <Select.Item value="ALL">All members</Select.Item>
-      <Select.Item value="ADMINS">Only admins</Select.Item>
-    </Select.Content>
-  </Select.Root>
-);
-
-const samePermissions = (a: GroupPermissions, b: GroupPermissions) =>
-  PERMISSION_ROWS.every((row) => a[row.key] === b[row.key]);
+const inviteLabel = (value: GroupInviteLevel) =>
+  choiceLabel(INVITE_CHOICES, value);
 
 interface GroupsSectionProps {
   profile: MyProfile;
@@ -92,74 +92,10 @@ const GroupsSection: React.FC<GroupsSectionProps> = ({
   onProfileChange,
   protect,
 }) => {
-  /* ----------------------------------------------------------
-     Defaults
-  ---------------------------------------------------------- */
+  const { page, open, close } = useSubPage();
+  const [saving, setSaving] = useState(false);
 
-  const [settings, setSettings] = useState<UserGroupSettings>(
-    profile.groupSettings,
-  );
-  const [savingDefaults, setSavingDefaults] = useState(false);
-
-  useEffect(() => {
-    setSettings(profile.groupSettings);
-  }, [profile.groupSettings]);
-
-  const defaultsChanged =
-    settings.whoCanAddMe !== profile.groupSettings.whoCanAddMe ||
-    !samePermissions(settings.defaults, profile.groupSettings.defaults);
-
-  const saveDefaults = async () => {
-    const inviteLabel = (value: GroupInviteLevel) =>
-      INVITE_OPTIONS.find((option) => option.value === value)?.label ?? value;
-
-    const verificationToken = await protect({
-      title: "Save group settings?",
-      description: "Defaults apply to groups you create from now on.",
-      changes: [
-        ...changed(
-          "Who can add me to groups",
-          inviteLabel(profile.groupSettings.whoCanAddMe),
-          inviteLabel(settings.whoCanAddMe),
-        ),
-        ...permissionChanges(
-          profile.groupSettings.defaults,
-          settings.defaults,
-        ).map((change) => ({
-          ...change,
-          label: `New groups · ${change.label}`,
-        })),
-      ],
-      confirmLabel: "Continue",
-    });
-
-    if (!verificationToken) {
-      return;
-    }
-
-    try {
-      setSavingDefaults(true);
-
-      const response = await axios.post<UserGroupSettings>(
-        API_ENDPOINTS.UpdateGroupSettings,
-        {
-          verificationToken,
-          defaults: settings.defaults,
-          whoCanAddMe: settings.whoCanAddMe,
-        },
-        { withCredentials: true },
-      );
-
-      onProfileChange({ ...profile, groupSettings: response.data });
-      toast.success("Group settings saved.");
-
-      void loadGroups();
-    } catch (error) {
-      toast.error(getErrorMessage(error, "Couldn't save group settings."));
-    } finally {
-      setSavingDefaults(false);
-    }
-  };
+  const settings = profile.groupSettings;
 
   /* ----------------------------------------------------------
      My groups
@@ -167,14 +103,9 @@ const GroupsSection: React.FC<GroupsSectionProps> = ({
 
   const [groups, setGroups] = useState<MyGroupSummary[]>([]);
   const [loadingGroups, setLoadingGroups] = useState(true);
-  const [openGroupId, setOpenGroupId] = useState<number | null>(null);
-  const [draft, setDraft] = useState<GroupPermissions | null>(null);
-  const [busyGroupId, setBusyGroupId] = useState<number | null>(null);
 
   const loadGroups = useCallback(async () => {
     try {
-      setLoadingGroups(true);
-
       const response = await axios.post<MyGroupSummary[]>(
         API_ENDPOINTS.MyGroups,
         {},
@@ -193,34 +124,15 @@ const GroupsSection: React.FC<GroupsSectionProps> = ({
     void loadGroups();
   }, [loadGroups]);
 
-  const toggleGroup = (group: MyGroupSummary) => {
-    if (openGroupId === group.conversationId) {
-      setOpenGroupId(null);
-      setDraft(null);
-      return;
-    }
-
-    setOpenGroupId(group.conversationId);
-    setDraft({ ...group.permissions });
-  };
-
-  const saveGroup = async (
-    group: MyGroupSummary,
-    mode: "custom" | "defaults",
+  /** Confirm + verify, run, then go back a page. */
+  const run = async (
+    options: ConfirmOptions,
+    request: (verificationToken: string) => Promise<void>,
+    failure: string,
   ) => {
-    const target =
-      mode === "defaults"
-        ? profile.groupSettings.defaults
-        : draft ?? group.permissions;
-
     const verificationToken = await protect({
-      title:
-        mode === "defaults"
-          ? `Use your defaults in "${group.name}"?`
-          : `Change permissions in "${group.name}"?`,
-      description: "Every member will see the new settings.",
-      changes: permissionChanges(group.permissions, target),
       confirmLabel: "Continue",
+      ...options,
     });
 
     if (!verificationToken) {
@@ -228,201 +140,287 @@ const GroupsSection: React.FC<GroupsSectionProps> = ({
     }
 
     try {
-      setBusyGroupId(group.conversationId);
+      setSaving(true);
+      await request(verificationToken);
+      toast.success("Saved.");
+      close();
+    } catch (error) {
+      toast.error(getErrorMessage(error, failure));
+    } finally {
+      setSaving(false);
+    }
+  };
 
-      if (mode === "defaults") {
+  /* ----------------------------------------------------------
+     Defaults (one setting at a time)
+  ---------------------------------------------------------- */
+
+  const saveDefaults = (next: UserGroupSettings) =>
+    run(
+      {
+        title: "Save group settings?",
+        description: "Defaults apply to groups you create from now on.",
+        changes: [
+          ...changed(
+            "Who can add me to groups",
+            inviteLabel(settings.whoCanAddMe),
+            inviteLabel(next.whoCanAddMe),
+          ),
+          ...permissionChanges(settings.defaults, next.defaults).map(
+            (change) => ({ ...change, label: `New groups · ${change.label}` }),
+          ),
+        ],
+      },
+      async (verificationToken) => {
+        const response = await axios.post<UserGroupSettings>(
+          API_ENDPOINTS.UpdateGroupSettings,
+          {
+            verificationToken,
+            defaults: next.defaults,
+            whoCanAddMe: next.whoCanAddMe,
+          },
+          { withCredentials: true },
+        );
+
+        onProfileChange({ ...profile, groupSettings: response.data });
+        void loadGroups();
+      },
+      "Couldn't save group settings.",
+    );
+
+  /* ----------------------------------------------------------
+     One group's permissions
+  ---------------------------------------------------------- */
+
+  const saveGroup = (group: MyGroupSummary, permissions: GroupPermissions) =>
+    run(
+      {
+        title: `Change permissions in "${group.name}"?`,
+        description: "Every member will see the new settings.",
+        changes: permissionChanges(group.permissions, permissions),
+      },
+      async (verificationToken) => {
+        await axios.post(
+          API_ENDPOINTS.UpdateGroupPermissions,
+          { conversationId: group.conversationId, permissions, verificationToken },
+          { withCredentials: true },
+        );
+
+        await loadGroups();
+      },
+      "Couldn't update the group.",
+    );
+
+  const applyDefaults = (group: MyGroupSummary) =>
+    run(
+      {
+        title: `Use your defaults in "${group.name}"?`,
+        description: "Every member will see the new settings.",
+        changes: permissionChanges(group.permissions, settings.defaults),
+      },
+      async (verificationToken) => {
         await axios.post(
           API_ENDPOINTS.ApplyGroupDefaults,
           { conversationId: group.conversationId, verificationToken },
           { withCredentials: true },
         );
-      } else {
-        await axios.post(
-          API_ENDPOINTS.UpdateGroupPermissions,
-          {
-            conversationId: group.conversationId,
-            permissions: draft,
-            verificationToken,
-          },
-          { withCredentials: true },
-        );
-      }
 
-      toast.success(`"${group.name}" updated.`);
+        await loadGroups();
+      },
+      "Couldn't update the group.",
+    );
 
-      setOpenGroupId(null);
-      setDraft(null);
+  /* ----------------------------------------------------------
+     SUB-PAGES
+  ---------------------------------------------------------- */
 
-      void loadGroups();
-    } catch (error) {
-      toast.error(getErrorMessage(error, "Couldn't update the group."));
-    } finally {
-      setBusyGroupId(null);
-    }
-  };
-
-  return (
-    <Flex direction="column" gap="4">
-      <SettingsCard
-        title="Group defaults"
-        description="Applied to new groups you create. Changes ask you to verify it's you."
+  if (page === "whoCanAddMe") {
+    return (
+      <SettingsPage
+        title="Group invites"
+        onBack={close}
       >
-        <SettingRow
-          label="Who can add me to groups"
-          hint="Blocked people can never add you"
+        <ChoiceList
+          title="Who can add you to groups?"
+          footer="Blocked people can never add you. Changes ask you to verify it's you."
+          options={INVITE_CHOICES}
+          value={settings.whoCanAddMe}
+          disabled={saving}
+          onSelect={(value) =>
+            void saveDefaults({ ...settings, whoCanAddMe: value })
+          }
+        />
+      </SettingsPage>
+    );
+  }
+
+  const defaultRow = PERMISSION_ROWS.find(
+    (row) => `default-${row.key}` === page,
+  );
+
+  if (defaultRow) {
+    return (
+      <SettingsPage
+        title={defaultRow.label}
+        onBack={close}
+      >
+        <ChoiceList
+          title={`In groups you create, who can ${defaultRow.verb}?`}
+          footer="Applies to groups you create from now on. Changes ask you to verify it's you."
+          options={LEVEL_CHOICES}
+          value={settings.defaults[defaultRow.key]}
+          disabled={saving}
+          onSelect={(value) =>
+            void saveDefaults({
+              ...settings,
+              defaults: { ...settings.defaults, [defaultRow.key]: value },
+            })
+          }
+        />
+      </SettingsPage>
+    );
+  }
+
+  // "group-12" or "group-12-sendMessages"
+  const match = page?.match(/^group-(\d+)(?:-(\w+))?$/);
+  const group = match
+    ? groups.find((item) => item.conversationId === Number(match[1]))
+    : undefined;
+
+  if (group) {
+    const isAdmin = group.myRole === "ADMIN";
+    const row = PERMISSION_ROWS.find((item) => item.key === match?.[2]);
+
+    if (row && isAdmin) {
+      return (
+        <SettingsPage
+          title={row.label}
+          onBack={close}
         >
-          <Select.Root
-            value={settings.whoCanAddMe}
-            onValueChange={(value) =>
-              setSettings({
-                ...settings,
-                whoCanAddMe: value as GroupInviteLevel,
-              })
+          <ChoiceList
+            title={`In "${group.name}", who can ${row.verb}?`}
+            footer="Every member sees the change. Asks you to verify it's you."
+            options={LEVEL_CHOICES}
+            value={group.permissions[row.key]}
+            disabled={saving}
+            onSelect={(value) =>
+              void saveGroup(group, { ...group.permissions, [row.key]: value })
             }
-          >
-            <Select.Trigger className="w-40" />
-            <Select.Content>
-              {INVITE_OPTIONS.map((option) => (
-                <Select.Item key={option.value} value={option.value}>
-                  {option.label}
-                </Select.Item>
-              ))}
-            </Select.Content>
-          </Select.Root>
-        </SettingRow>
+          />
+        </SettingsPage>
+      );
+    }
 
-        <Separator size="4" my="2" />
-
-        <Text size="1" weight="bold" color="gray" as="div" mb="1">
-          IN GROUPS I CREATE, WHO CAN…
-        </Text>
-
-        {PERMISSION_ROWS.map((row) => (
-          <SettingRow key={row.key} label={row.label}>
-            <LevelSelect
-              value={settings.defaults[row.key]}
-              onChange={(value) =>
-                setSettings({
-                  ...settings,
-                  defaults: { ...settings.defaults, [row.key]: value },
-                })
+    return (
+      <SettingsPage
+        title={group.name}
+        onBack={close}
+      >
+        <SettingsGroup
+          title={`${group.memberCount} members${isAdmin ? " · You're an admin" : ""} — who can…`}
+          footer={
+            isAdmin
+              ? "Changes ask you to verify it's you. Every member sees them."
+              : "Only admins can change this group's settings."
+          }
+        >
+          {PERMISSION_ROWS.map((item) => (
+            <SettingsItem
+              key={item.key}
+              icon={item.icon}
+              label={item.label}
+              value={
+                <OptionValue
+                  options={LEVEL_CHOICES}
+                  value={group.permissions[item.key]}
+                />
+              }
+              onClick={
+                isAdmin
+                  ? () => open(`group-${group.conversationId}-${item.key}`)
+                  : undefined
               }
             />
-          </SettingRow>
-        ))}
+          ))}
+        </SettingsGroup>
 
-        <Flex justify="end" gap="2" mt="3">
-          {defaultsChanged && (
-            <Button
-              variant="soft"
-              color="gray"
-              onClick={() => setSettings(profile.groupSettings)}
-              disabled={savingDefaults}
-            >
-              Reset
-            </Button>
-          )}
-          <Button
-            onClick={saveDefaults}
-            disabled={!defaultsChanged}
-            loading={savingDefaults}
-          >
-            Save
-          </Button>
-        </Flex>
-      </SettingsCard>
-
-      <SettingsCard
-        title="My groups"
-        description="Groups you admin can use your defaults or custom permissions."
-      >
-        {loadingGroups ? (
-          <Muted>Loading…</Muted>
-        ) : groups.length === 0 ? (
-          <Muted>You&apos;re not in any groups yet.</Muted>
-        ) : (
-          <Flex direction="column">
-            {groups.map((group, index) => {
-              const isOpen = openGroupId === group.conversationId;
-              const isAdmin = group.myRole === "ADMIN";
-              const busy = busyGroupId === group.conversationId;
-
-              return (
-                <Box key={group.conversationId}>
-                  {index > 0 && <Separator size="4" />}
-
-                  <button
-                    type="button"
-                    onClick={() => toggleGroup(group)}
-                    className="flex w-full cursor-pointer items-center gap-3 py-3 text-left"
-                  >
-                    <Users size={16} className="shrink-0 text-[var(--gray-10)]" />
-
-                    <Box className="min-w-0 flex-1">
-                      <Text size="2" weight="medium" className="block truncate">
-                        {group.name}
-                      </Text>
-                      <Text size="1" color="gray">
-                        {group.memberCount} members
-                        {isAdmin ? " · You're an admin" : ""}
-                      </Text>
-                    </Box>
-
-                    <Badge
-                      variant="soft"
-                      color={group.usesDefaults ? "gray" : "blue"}
-                    >
-                      {group.usesDefaults ? "Default" : "Custom"}
-                    </Badge>
-
-                    {isOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                  </button>
-
-                  {isOpen && draft && (
-                    <Box pb="3" pl="6">
-                      {PERMISSION_ROWS.map((row) => (
-                        <SettingRow key={row.key} label={row.label}>
-                          <LevelSelect
-                            value={draft[row.key]}
-                            disabled={!isAdmin || busy}
-                            onChange={(value) =>
-                              setDraft({ ...draft, [row.key]: value })
-                            }
-                          />
-                        </SettingRow>
-                      ))}
-
-                      {isAdmin ? (
-                        <Flex justify="end" gap="2" mt="2" wrap="wrap">
-                          <Button
-                            variant="soft"
-                            color="gray"
-                            disabled={busy || group.usesDefaults}
-                            onClick={() => saveGroup(group, "defaults")}
-                          >
-                            Use my defaults
-                          </Button>
-                          <Button
-                            loading={busy}
-                            disabled={samePermissions(draft, group.permissions)}
-                            onClick={() => saveGroup(group, "custom")}
-                          >
-                            Save custom
-                          </Button>
-                        </Flex>
-                      ) : (
-                        <Text size="1" color="gray" as="p" mt="1">
-                          Only admins can change this group&apos;s settings.
-                        </Text>
-                      )}
-                    </Box>
-                  )}
-                </Box>
-              );
-            })}
-          </Flex>
+        {isAdmin && (
+          <SettingsGroup footer="Applies your default permissions to this group.">
+            <SettingsItem
+              icon={<RotateCcw size={16} />}
+              label="Use my defaults"
+              value={group.usesDefaults ? "In use" : undefined}
+              chevron={false}
+              disabled={group.usesDefaults || saving}
+              onClick={() => void applyDefaults(group)}
+            />
+          </SettingsGroup>
         )}
-      </SettingsCard>
+      </SettingsPage>
+    );
+  }
+
+  /* ----------------------------------------------------------
+     MAIN LIST
+  ---------------------------------------------------------- */
+
+  return (
+    <Flex direction="column" gap="5">
+      <SettingsGroup title="Invites" footer="Blocked people can never add you.">
+        <SettingsItem
+          icon={<UserPlus size={16} />}
+          label="Who can add me to groups"
+          value={
+            <OptionValue options={INVITE_CHOICES} value={settings.whoCanAddMe} />
+          }
+          onClick={() => open("whoCanAddMe")}
+        />
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="In groups I create, who can…"
+        footer="Applied to new groups you create. Changes ask you to verify it's you."
+      >
+        {PERMISSION_ROWS.map((row) => (
+          <SettingsItem
+            key={row.key}
+            icon={row.icon}
+            label={row.label}
+            value={
+              <OptionValue
+                options={LEVEL_CHOICES}
+                value={settings.defaults[row.key]}
+              />
+            }
+            onClick={() => open(`default-${row.key}`)}
+          />
+        ))}
+      </SettingsGroup>
+
+      <SettingsGroup title="My groups">
+        {loadingGroups ? (
+          <SettingsItem label="Loading…" />
+        ) : groups.length === 0 ? (
+          <SettingsItem label="You're not in any groups yet" />
+        ) : (
+          groups.map((item) => (
+            <SettingsItem
+              key={item.conversationId}
+              icon={<Users size={16} />}
+              label={item.name}
+              hint={`${item.memberCount} members${
+                item.myRole === "ADMIN" ? " · Admin" : ""
+              }`}
+              value={
+                <Badge variant="soft" color={item.usesDefaults ? "gray" : "blue"}>
+                  {item.usesDefaults ? "Default" : "Custom"}
+                </Badge>
+              }
+              onClick={() => open(`group-${item.conversationId}`)}
+            />
+          ))
+        )}
+      </SettingsGroup>
     </Flex>
   );
 };

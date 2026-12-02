@@ -13,3 +13,9 @@ export const BLOCK_UPDATED_EVENT = "chat:block-updated";
  * the suspension status.
  */
 export const SUSPENSION_UPDATED_EVENT = "chat:suspension-updated";
+
+/**
+ * IGNORE_UPDATED_EVENT: I started/stopped ignoring
+ * someone; detail: { userId, ignoredByMe }.
+ */
+export const IGNORE_UPDATED_EVENT = "chat:ignore-updated";

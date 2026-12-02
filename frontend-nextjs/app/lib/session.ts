@@ -1,14 +1,25 @@
 import axios from "axios";
 
-import API_ENDPOINTS, { LogoutResult } from "@/app/routes/api";
+import API_ENDPOINTS from "@/app/routes/api";
 import Routes from "@/app/routes/routes";
 
 export const AUTH_CHANNEL = "auth_channel";
 
+/**
+ * This tab's id. A BroadcastChannel message also reaches
+ * other listeners in the same tab, so messages carry the
+ * sender and each tab skips its own: the sender already
+ * handles the change itself (e.g. shows the next step).
+ */
+export const TAB_ID =
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random()}`;
+
 export const broadcastAuth = (type: "LOGOUT" | "ACCOUNT_SWITCHED") => {
   try {
     const channel = new BroadcastChannel(AUTH_CHANNEL);
-    channel.postMessage({ type });
+    channel.postMessage({ type, from: TAB_ID });
     channel.close();
   } catch {
     // Unsupported: other tabs catch up on next load.
@@ -33,7 +44,7 @@ export const logoutAndRedirect = async () => {
   loggingOut = true;
 
   try {
-    await axios.post<LogoutResult>(
+    await axios.post(
       API_ENDPOINTS.Logout,
       {},
       { withCredentials: true },

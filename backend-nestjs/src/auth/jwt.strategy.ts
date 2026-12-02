@@ -73,9 +73,14 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       .catch(() => undefined);
 
     // ==========================================
-    // 3. Return authenticated user
+    // 3. Who is signed in: mail account + the chat
+    //    profile in use (null until one is created).
     // ==========================================
 
-    return dbToken.user;
+    return {
+      accountId: dbToken.accountId,
+      userId: dbToken.userId,
+      sessionId: dbToken.sessionId,
+    };
   }
 }

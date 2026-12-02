@@ -22,7 +22,6 @@ import {
   Avatar,
   Badge,
   Box,
-  Button,
   Flex,
   Text,
   TextField,
@@ -90,6 +89,16 @@ interface ChatSidebarProps {
   onConversationRemoved?: (
     conversationId: number,
   ) => void;
+
+  /**
+   * The chat open on the page. The list highlights
+   * it however it was opened (this list, the other
+   * layout's list, a restore after Back, a new chat).
+   */
+  activeConversationId?: number | null;
+
+  /** Called once, when the first chat list load ends. */
+  onReady?: () => void;
 }
 
 interface ChatConversation {
@@ -211,6 +220,8 @@ const ChatSidebar: React.FC<
   senderId,
   onSelect,
   onConversationRemoved,
+  activeConversationId,
+  onReady,
 }) => {
   /* ==========================================================
      STATE
@@ -247,6 +258,25 @@ const ChatSidebar: React.FC<
     conversationsLoading,
     setConversationsLoading,
   ] = useState(false);
+
+  /*
+   * Report the end of the first load (success or
+   * not) once, for the page's loading screen.
+   */
+  const loadStartedRef = useRef(false);
+  const readyReportedRef = useRef(false);
+
+  useEffect(() => {
+    if (conversationsLoading) {
+      loadStartedRef.current = true;
+      return;
+    }
+
+    if (loadStartedRef.current && !readyReportedRef.current) {
+      readyReportedRef.current = true;
+      onReady?.();
+    }
+  }, [conversationsLoading, onReady]);
 
   const [
     groupDialogOpen,
@@ -1625,6 +1655,34 @@ const ChatSidebar: React.FC<
   }, [selectedConversationId]);
 
   /*
+   * Follow the chat that's open on the page, and
+   * clear its unread badge here too.
+   */
+  useEffect(() => {
+    if (activeConversationId === undefined) {
+      return;
+    }
+
+    setSelectedConversationId(activeConversationId);
+
+    if (activeConversationId !== null) {
+      setConversations((previous) =>
+        previous.some(
+          (item) =>
+            Number(item.conversationId) === activeConversationId &&
+            item.unreadCount > 0,
+        )
+          ? previous.map((item) =>
+              Number(item.conversationId) === activeConversationId
+                ? { ...item, unreadCount: 0 }
+                : item,
+            )
+          : previous,
+      );
+    }
+  }, [activeConversationId, conversations.length]);
+
+  /*
    * Open a conversation requested by the
    * public profile page.
    */
@@ -1818,7 +1876,7 @@ const ChatSidebar: React.FC<
           HEADER
       ==================================================== */}
 
-      <Box className="border-b border-gray-200 p-3 dark:border-white/10">
+      <Box className="border-b border-border p-3">
         <Flex
           align="center"
           justify="between"
@@ -1826,7 +1884,7 @@ const ChatSidebar: React.FC<
           <Text
             size="5"
             weight="bold"
-            className="text-gray-900 dark:text-white"
+            className="text-foreground"
           >
             Chats
           </Text>
@@ -1881,7 +1939,7 @@ const ChatSidebar: React.FC<
                   handleClearSearch
                 }
                 aria-label="Clear search"
-                className="cursor-pointer text-xs text-gray-400 transition hover:text-gray-700 dark:hover:text-white"
+                className="cursor-pointer text-xs text-muted-foreground transition hover:text-foreground"
               >
                 ✕
               </button>
@@ -1892,7 +1950,7 @@ const ChatSidebar: React.FC<
         {isPublicIdSearch && (
           <Text
             size="1"
-            className="mt-1 block px-1 text-gray-400"
+            className="mt-1 block px-1 text-muted-foreground"
           >
             Search by public ID
           </Text>
@@ -1944,7 +2002,7 @@ const ChatSidebar: React.FC<
                           user,
                         )
                       }
-                      className="m-2 mb-1 cursor-pointer rounded p-3 transition hover:bg-gray-100 dark:hover:bg-white/5"
+                      className="m-2 mb-1 cursor-pointer rounded-2xl p-3 transition-colors hover:bg-[color-mix(in_oklch,var(--input)_30%,transparent)]"
                     >
                       <Flex
                         align="center"
@@ -1977,7 +2035,7 @@ const ChatSidebar: React.FC<
                             <Text
                               size="2"
                               weight="medium"
-                              className="block truncate text-gray-900 dark:text-white"
+                              className="block truncate text-foreground"
                             >
                               {user.fullName ||
                                 "Unknown User"}
@@ -1985,7 +2043,7 @@ const ChatSidebar: React.FC<
 
                             <Text
                               size="1"
-                              className="block truncate text-gray-500 dark:text-gray-400"
+                              className="block truncate text-muted-foreground"
                             >
                               @
                               {
@@ -2016,16 +2074,16 @@ const ChatSidebar: React.FC<
                   gap="2"
                   className="py-12 text-center"
                 >
-                  <Box className="rounded-full bg-gray-100 p-4 dark:bg-white/5">
+                  <Box className="rounded-full bg-muted p-4">
                     {searchLoading ? (
                       <Loader2
                         size={22}
-                        className="animate-spin text-gray-400"
+                        className="animate-spin text-muted-foreground"
                       />
                     ) : (
                       <Search
                         size={22}
-                        className="text-gray-400"
+                        className="text-muted-foreground"
                       />
                     )}
                   </Box>
@@ -2033,7 +2091,7 @@ const ChatSidebar: React.FC<
                   <Text
                     size="2"
                     weight="medium"
-                    className="text-gray-900 dark:text-white"
+                    className="text-foreground"
                   >
                     {publicIdSearch.length <
                     2
@@ -2043,7 +2101,7 @@ const ChatSidebar: React.FC<
 
                   <Text
                     size="1"
-                    className="text-gray-500 dark:text-gray-400"
+                    className="text-muted-foreground"
                   >
                     {publicIdSearch.length <
                     2
@@ -2119,10 +2177,10 @@ const ChatSidebar: React.FC<
                           conversation,
                         )
                       }
-                      className={`m-2 mb-1 cursor-pointer rounded p-3 transition ${
+                      className={`m-2 mb-1 cursor-pointer rounded-2xl p-3 transition-colors ${
                         isSelected
-                          ? "bg-blue-500/10 dark:bg-blue-500/20"
-                          : "hover:bg-gray-100 dark:hover:bg-white/5"
+                          ? "bg-[var(--luma-field)]"
+                          : "hover:bg-[color-mix(in_oklch,var(--input)_30%,transparent)]"
                       }`}
                     >
                       <Flex
@@ -2176,7 +2234,7 @@ const ChatSidebar: React.FC<
                             ) && (
                               <Box
                                 aria-label="Online"
-                                className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-green-500 dark:border-gray-900"
+                                className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-background bg-green-500"
                               />
                             )}
                           </Box>
@@ -2208,8 +2266,8 @@ const ChatSidebar: React.FC<
                                   }
                                   className={`min-w-0 truncate ${
                                     isUnread
-                                      ? "text-gray-950 dark:text-white"
-                                      : "text-gray-900 dark:text-white"
+                                      ? "text-foreground"
+                                      : "text-foreground"
                                   }`}
                                 >
                                   {isGroup
@@ -2225,7 +2283,7 @@ const ChatSidebar: React.FC<
                                   size={
                                     16
                                   }
-                                  className="shrink-0 text-blue-500"
+                                  className="shrink-0 text-sidebar-primary"
                                 />
                               )}
                             </Flex>
@@ -2240,8 +2298,8 @@ const ChatSidebar: React.FC<
                                 }
                                 className={`block truncate ${
                                   isUnread
-                                    ? "text-gray-800 dark:text-gray-200"
-                                    : "text-gray-500 dark:text-gray-400"
+                                    ? "text-foreground"
+                                    : "text-muted-foreground"
                                 }`}
                               >
                                 {lastMessagePrefix}
@@ -2252,7 +2310,7 @@ const ChatSidebar: React.FC<
                             ) : (
                               <Text
                                 size="1"
-                                className="block truncate text-gray-500 dark:text-gray-400"
+                                className="block truncate text-muted-foreground"
                               >
                                 {isGroup
                                   ? `${conversation.memberCount ?? 0} members`
@@ -2282,8 +2340,8 @@ const ChatSidebar: React.FC<
                               weight="bold"
                               className="
                                 whitespace-nowrap
-                                text-blue-600
-                                dark:text-blue-400
+                                text-sidebar-primary
+                                dark:text-sidebar-primary
                               "
                             >
                               {conversation.unreadCount >
@@ -2306,16 +2364,16 @@ const ChatSidebar: React.FC<
                 gap="2"
                 className="py-12 text-center"
               >
-                <Box className="rounded-full bg-gray-100 p-4 dark:bg-white/5">
+                <Box className="rounded-full bg-muted p-4">
                   {conversationsLoading ? (
                     <Loader2
                       size={22}
-                      className="animate-spin text-gray-400"
+                      className="animate-spin text-muted-foreground"
                     />
                   ) : (
                     <MessageCircle
                       size={22}
-                      className="text-gray-400"
+                      className="text-muted-foreground"
                     />
                   )}
                 </Box>
@@ -2323,7 +2381,7 @@ const ChatSidebar: React.FC<
                 <Text
                   size="2"
                   weight="medium"
-                  className="text-gray-900 dark:text-white"
+                  className="text-foreground"
                 >
                   {conversationsLoading
                     ? "Loading conversations..."
@@ -2334,7 +2392,7 @@ const ChatSidebar: React.FC<
 
                 <Text
                   size="1"
-                  className="text-gray-500 dark:text-gray-400"
+                  className="text-muted-foreground"
                 >
                   {searchQuery
                     ? "Try a different search"

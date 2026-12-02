@@ -1,33 +1,42 @@
 "use client";
 
 import React, { useEffect, useState, useCallback, useMemo } from "react";
-import { useFormContext } from "react-hook-form";
+import { Controller, useFormContext } from "react-hook-form";
 import { motion, AnimatePresence } from "framer-motion";
 import {
     Lock,
     AlertCircle,
-    Eye,
-    EyeOff,
     ShieldCheck,
     Send,
     CheckCircle2,
     ArrowLeft,
+    KeyRound,
+    MessageSquareLock,
+    ArrowRight,
+    Mail,
+    Check,
+    RotateCcw,
+    type LucideIcon,
 } from "lucide-react";
-import { MdClose } from "react-icons/md";
+import { DialogHeader, DialogTone } from "../shared/DialogParts";
 import axios from "axios";
 
 import {
     Flex,
     Text,
     Box,
-    TextField,
     AlertDialog,
-    IconButton,
-    Button,
-    Select,
 } from "@radix-ui/themes";
 
 import API_ENDPOINTS from "@/app/routes/api";
+import {
+    FieldError,
+    PageActions,
+    SettingsGroup,
+    SettingsInputItem,
+    SettingsItem,
+    SettingsPasswordItem,
+} from "@/app/components/settings/ui";
 
 /* =========================================================
    TYPES
@@ -79,6 +88,15 @@ const VIEW_TITLES: Record<ViewMode, string> = {
     PASSWORD_UPDATED: "Password Updated",
 };
 
+const VIEW_ICONS: Record<ViewMode, [LucideIcon, DialogTone]> = {
+    PASSWORD: [Lock, "accent"],
+    SELECT_CONTACT: [ShieldCheck, "accent"],
+    ENTER_OTP: [MessageSquareLock, "accent"],
+    OTP_SUCCESS: [CheckCircle2, "success"],
+    SET_PASSWORD: [KeyRound, "accent"],
+    PASSWORD_UPDATED: [CheckCircle2, "success"],
+};
+
 /* =========================================================
    COMPONENT
 ========================================================= */
@@ -93,12 +111,12 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
     contactOptions = [],
     purpose = "VERIFY_OTP",
     onVerifySuccess,
+    onSwitchAccount,
 }) => {
     /* =====================================================
        STATE
     ===================================================== */
 
-    const [showPassword, setShowPassword] = useState(false);
     const [viewMode, setViewMode] = useState<ViewMode>("PASSWORD");
 
     const [isSendingOtp, setIsSendingOtp] = useState(false);
@@ -120,6 +138,7 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
 
     const {
         register,
+        control,
         trigger,
         watch,
         formState: { errors },
@@ -194,7 +213,6 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
             setSentContactValue("");
             setSuccessMessage(null);
             setApiError(null);
-            setShowPassword(false);
             setIsSendingOtp(false);
             setIsVerifyingOtp(false);
             setIsResettingPassword(false);
@@ -286,13 +304,14 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
         }
     };
 
-    const handleOtpVerifySubmit = async () => {
+    /** `code`: the just-completed code when verifying automatically. */
+    const handleOtpVerifySubmit = async (code?: string) => {
         if (isVerifyingOtp) return;
 
         const isValid = await trigger("otpCode");
         if (!isValid) return;
 
-        const otp = watch("otpCode");
+        const otp = code ?? watch("otpCode");
         if (!otp || !sentContactValue) {
             setApiError("Verification contact or OTP is missing.");
             return;
@@ -371,219 +390,211 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
        RENDER HELPERS
     ===================================================== */
 
+    /*
+     * Every step uses the Settings look: fields and actions
+     * as rows in one card, actions shown once usable.
+     */
+    const typedPassword = String(watch("password") ?? "");
+    const typedOtp = String(watch("otpCode") ?? "");
+    const typedNewPassword = String(watch("newPassword") ?? "");
+    const typedConfirmPassword = String(watch("confirmPassword") ?? "");
+
     const renderPasswordView = () => (
-        <div className="space-y-4">
-            <Box>
-                <Flex justify="between" align="center" mb="2">
-                    <Text as="label" size="2" weight="medium" htmlFor="dialogPassword">
-                        Password
-                    </Text>
-                    <Button
-                        type="button"
-                        variant="ghost"
-                        color="indigo"
-                        size="1"
-                        onClick={() => {
-                            setApiError(null);
-                            setSuccessMessage(null);
-                            resetField("password");
-                            setViewMode("SELECT_CONTACT");
-                        }}
-                        className="cursor-pointer hover:underline p-0 h-auto"
-                    >
-                        Try another way?
-                    </Button>
-                </Flex>
-
-                <TextField.Root
-                    id="dialogPassword"
-                    type={showPassword ? "text" : "password"}
-                    placeholder={showPassword ? "Enter password" : "●●●●●●●●"}
-                    className={!showPassword ? "tracking-[3px]" : ""}
-                    {...register("password", {
-                        required: viewMode === "PASSWORD" ? "Password is required" : false,
-                    })}
-                >
-                    <TextField.Slot>
-                        <Lock className="w-5 h-5 text-gray-400" />
-                    </TextField.Slot>
-                    <TextField.Slot pr="2">
-                        <IconButton
-                            size="1"
-                            variant="ghost"
-                            color="gray"
-                            type="button"
-                            onClick={() => setShowPassword((prev) => !prev)}
-                        >
-                            {showPassword ? (
-                                <EyeOff className="w-4 h-4 text-gray-500" />
-                            ) : (
-                                <Eye className="w-4 h-4 text-gray-500" />
-                            )}
-                        </IconButton>
-                    </TextField.Slot>
-                </TextField.Root>
-
-                {(errors.password || passwordError) && (
-                    <Flex align="center" gap="1" mt="1.5" className="text-red-500">
-                        <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                        <Text size="2" color="red">
-                            {(errors.password?.message as string) || passwordError}
-                        </Text>
-                    </Flex>
-                )}
-            </Box>
-
-            <Button
-                type="button"
-                onClick={handlePasswordSubmit}
-                loading={isSubmittingPassword || loadingState === "login"}
-                disabled={isSubmittingPassword || loadingState === "login"}
-                style={{ width: "100%" }}
+        <div className="flex flex-col gap-3">
+            <form
+                noValidate
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    void handlePasswordSubmit();
+                }}
             >
-                Verify Password
-            </Button>
+                {/* Who, then the password, then Verify: one card. */}
+                <SettingsGroup title="Sign in">
+                    {subtitleAccount && (
+                        <SettingsItem
+                            icon={<Mail size={16} />}
+                            label={subtitleAccount}
+                            value={onSwitchAccount ? "Change" : undefined}
+                            onClick={onSwitchAccount}
+                        />
+                    )}
+                    <SettingsPasswordItem
+                        id="dialogPassword"
+                        autoFocus
+                        autoComplete="current-password"
+                        aria-label="Password"
+                        placeholder="Enter password"
+                        invalid={Boolean(errors.password || passwordError)}
+                        {...register("password", {
+                            required: viewMode === "PASSWORD" ? "Password is required" : false,
+                        })}
+                    />
+                    <PageActions
+                        icon={<ShieldCheck size={16} />}
+                        saveLabel="Verify password"
+                        onSave={() => void handlePasswordSubmit()}
+                        saving={isSubmittingPassword || loadingState === "login"}
+                        canSave={Boolean(typedPassword)}
+                    />
+                </SettingsGroup>
+                <FieldError
+                    message={(errors.password?.message as string) || passwordError}
+                />
+            </form>
+
+            <SettingsGroup>
+                <SettingsItem
+                    icon={<MessageSquareLock size={16} />}
+                    label="Try another way"
+                    onClick={() => {
+                        setApiError(null);
+                        setSuccessMessage(null);
+                        resetField("password");
+                        setViewMode("SELECT_CONTACT");
+                    }}
+                />
+            </SettingsGroup>
         </div>
     );
 
+    const chosenContactId = selectedContactId || availableContacts[0]?.id;
+
     const renderSelectContactView = () => (
-        <div className="space-y-4">
-            <Button
-                type="button"
-                variant="ghost"
-                color="indigo"
-                size="2"
-                disabled={isSendingOtp}
-                onClick={() => {
-                    setApiError(null);
-                    setSuccessMessage(null);
-                    resetField("otpCode");
-                    setViewMode("PASSWORD");
-                }}
-                className="w-full justify-center"
-            >
-                <Flex align="center" gap="2" justify="center">
-                    <ArrowLeft className="w-4 h-4" />
-                    <Text size="2">Use Password Instead</Text>
-                </Flex>
-            </Button>
+        <div className="flex flex-col gap-3">
+            <SettingsGroup title="Send a code to">
+                {availableContacts.map((contact) => (
+                    <SettingsItem
+                        key={contact.id}
+                        icon={<Send size={16} />}
+                        label={contact.label}
+                        disabled={isSendingOtp}
+                        onClick={() => setSelectedContactId(contact.id)}
+                        trailing={
+                            contact.id === chosenContactId ? (
+                                <Check size={18} className="shrink-0 text-[var(--accent-11)]" />
+                            ) : (
+                                <span className="w-[18px] shrink-0" />
+                            )
+                        }
+                    />
+                ))}
+                <PageActions
+                    icon={<ArrowRight size={16} />}
+                    saveLabel="Send code"
+                    onSave={() => void handleSendOtpClick()}
+                    saving={isSendingOtp}
+                    canSave={Boolean(chosenContactId)}
+                />
+            </SettingsGroup>
 
-            <Box>
-                <Box mb="2">
-                    <Text as="label" size="2" weight="medium">
-                        Select Contact Option
-                    </Text>
-                </Box>
-                <Select.Root
-                    value={selectedContactId || availableContacts[0]?.id}
-                    onValueChange={setSelectedContactId}
-                >
-                    <Select.Trigger style={{ width: "100%" }} />
-                    <Select.Content position="popper">
-                        {availableContacts.map((contact) => (
-                            <Select.Item key={contact.id} value={contact.id}>
-                                {contact.label}
-                            </Select.Item>
-                        ))}
-                    </Select.Content>
-                </Select.Root>
-            </Box>
-
-            <Button
-                type="button"
-                variant="solid"
-                onClick={handleSendOtpClick}
-                loading={isSendingOtp}
-                disabled={isSendingOtp}
-                style={{ width: "100%" }}
-            >
-                <Flex align="center" gap="2" justify="center">
-                    <Send className="w-4 h-4" />
-                    <Text>Send OTP</Text>
-                </Flex>
-            </Button>
+            <SettingsGroup>
+                <SettingsItem
+                    icon={<Lock size={16} />}
+                    label="Use password instead"
+                    disabled={isSendingOtp}
+                    onClick={() => {
+                        setApiError(null);
+                        setSuccessMessage(null);
+                        resetField("otpCode");
+                        setViewMode("PASSWORD");
+                    }}
+                />
+            </SettingsGroup>
         </div>
     );
 
     const renderEnterOtpView = () => (
-        <div className="space-y-4">
-            <Box>
-                <Box mb="2">
-                    <Text as="label" size="2" weight="medium" htmlFor="otpCode">
-                        Enter OTP
-                    </Text>
-                </Box>
-                <TextField.Root
-                    id="otpCode"
-                    type="text"
-                    placeholder="Enter verification code"
-                    {...register("otpCode", {
-                        required: viewMode === "ENTER_OTP" ? "Verification code is required" : false,
-                    })}
-                >
-                    <TextField.Slot>
-                        <ShieldCheck className="w-5 h-5 text-indigo-500" />
-                    </TextField.Slot>
-                </TextField.Root>
+        <div className="flex flex-col gap-3">
+            <form
+                noValidate
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    void handleOtpVerifySubmit();
+                }}
+            >
+                {/* Where it went, the code, then Verify: one card. */}
+                <SettingsGroup title="Verification code">
+                    {sentContactValue && (
+                        <SettingsItem
+                            icon={<Mail size={16} />}
+                            label={sentContactValue}
+                            value="Change"
+                            disabled={isVerifyingOtp || isSendingOtp}
+                            onClick={() => {
+                                setViewMode("SELECT_CONTACT");
+                                setApiError(null);
+                                setSuccessMessage(null);
+                            }}
+                        />
+                    )}
+                    <Controller
+                        name="otpCode"
+                        control={control}
+                        defaultValue=""
+                        rules={{
+                            validate: (value) =>
+                                viewMode !== "ENTER_OTP" ||
+                                /^\d{6}$/.test(String(value ?? "")) ||
+                                "Enter the 6-digit code",
+                        }}
+                        render={({ field }) => (
+                            <SettingsInputItem
+                                ref={field.ref}
+                                id="otpCode"
+                                icon={<KeyRound size={16} />}
+                                autoFocus
+                                inputMode="numeric"
+                                autoComplete="one-time-code"
+                                maxLength={6}
+                                placeholder="6-digit code"
+                                aria-label="Verification code"
+                                className="font-medium tracking-[0.35em] placeholder:tracking-normal"
+                                value={String(field.value ?? "")}
+                                disabled={isVerifyingOtp}
+                                onBlur={field.onBlur}
+                                onChange={(event) => {
+                                    const code = event.target.value
+                                        .replace(/\D/g, "")
+                                        .slice(0, 6);
+                                    field.onChange(code);
+                                    // All six digits typed or pasted: verify right away.
+                                    if (code.length === 6) {
+                                        void handleOtpVerifySubmit(code);
+                                    }
+                                }}
+                            />
+                        )}
+                    />
+                    <PageActions
+                        icon={<ShieldCheck size={16} />}
+                        saveLabel="Verify"
+                        onSave={() => void handleOtpVerifySubmit()}
+                        saving={isVerifyingOtp || loadingState === "verifyOtp"}
+                        canSave={/^\d{6}$/.test(typedOtp)}
+                    />
+                </SettingsGroup>
+                {/* No "6 digits" error while typing: Verify only
+                    shows at 6 digits, and a wrong code shows above. */}
+            </form>
 
-                {errors.otpCode && (
-                    <Flex align="center" gap="1" mt="1.5" className="text-red-500">
-                        <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                        <Text size="2" color="red">
-                            {errors.otpCode?.message as string}
-                        </Text>
-                    </Flex>
-                )}
-            </Box>
-
-            <Flex justify="between" align="center">
-                <Button
-                    type="button"
-                    variant="ghost"
-                    color="gray"
-                    size="1"
-                    onClick={() => {
-                        setViewMode("SELECT_CONTACT");
-                        setApiError(null);
-                        setSuccessMessage(null);
-                    }}
-                    disabled={isVerifyingOtp || isSendingOtp}
-                >
-                    Change Contact Method
-                </Button>
-
-                <Button
-                    type="button"
-                    variant="ghost"
-                    color="sky"
-                    size="1"
-                    onClick={handleSendOtpClick}
+            <SettingsGroup>
+                <SettingsItem
+                    icon={<RotateCcw size={16} />}
+                    label="Resend code"
+                    chevron={false}
                     loading={isSendingOtp}
                     disabled={isSendingOtp || isVerifyingOtp}
-                >
-                    Resend OTP
-                </Button>
-            </Flex>
-
-            <Button
-                type="button"
-                onClick={handleOtpVerifySubmit}
-                loading={isVerifyingOtp || loadingState === "verifyOtp"}
-                disabled={isVerifyingOtp || isSendingOtp || loadingState === "verifyOtp"}
-                style={{ width: "100%" }}
-            >
-                Verify
-            </Button>
+                    onClick={() => void handleSendOtpClick()}
+                />
+            </SettingsGroup>
         </div>
     );
 
     const renderOtpSuccessView = () => (
-        <div className="space-y-4">
-            <Box className="p-2.5 text-center">
-                <Text size="2">Your identity has been successfully verified.</Text>
-            </Box>
-            <Button
-                type="button"
+        <SettingsGroup>
+            <SettingsItem
+                icon={<KeyRound size={16} />}
+                label="Update password"
                 onClick={() => {
                     setApiError(null);
                     setSuccessMessage(null);
@@ -591,128 +602,92 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
                     resetField("confirmPassword");
                     setViewMode("SET_PASSWORD");
                 }}
-                style={{ width: "100%" }}
-            >
-                Update Password
-            </Button>
-            <Button
-                type="button"
-                variant="soft"
-                color="gray"
-                mt={"2"}
+            />
+            <SettingsItem
+                icon={<ArrowRight size={16} />}
+                label="Skip for now"
+                chevron={false}
                 onClick={() => handleVerifySuccess("OTP", tokenRef.current)}
-                style={{ width: "100%" }}
-            >
-                Skip for now
-            </Button>
-        </div>
+            />
+        </SettingsGroup>
     );
 
     const renderSetPasswordView = () => (
-        <div className="space-y-4">
-            {/* Back Button */}
-            <Button
-                type="button"
-                variant="ghost"
-                color="gray"
-                size="1"
-                disabled={isResettingPassword}
-                onClick={() => {
-                    setApiError(null);
-                    setSuccessMessage(null);
-                    setViewMode("OTP_SUCCESS");
+        <div className="flex flex-col gap-3">
+            <form
+                noValidate
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    void handleResetPassword();
                 }}
-                className="cursor-pointer"
             >
-                <Flex align="center" gap="1">
-                    <ArrowLeft className="w-4 h-4" />
-                    <Text size="2">Back</Text>
-                </Flex>
-            </Button>
+                <SettingsGroup title="New password">
+                    <SettingsPasswordItem
+                        id="newPassword"
+                        autoFocus
+                        aria-label="New password"
+                        placeholder="New password"
+                        invalid={Boolean(errors.newPassword)}
+                        {...register("newPassword", {
+                            required: "New password is required",
+                            minLength: {
+                                value: 8,
+                                message: "Password must be at least 8 characters",
+                            },
+                        })}
+                    />
+                    <SettingsPasswordItem
+                        id="confirmPassword"
+                        aria-label="Confirm password"
+                        placeholder="Re-enter password"
+                        invalid={Boolean(errors.confirmPassword)}
+                        {...register("confirmPassword", {
+                            required: "Please confirm your password",
+                            validate: (value) =>
+                                value === watch("newPassword") || "Passwords do not match",
+                        })}
+                    />
+                    <PageActions
+                        icon={<KeyRound size={16} />}
+                        saveLabel="Update password"
+                        onSave={() => void handleResetPassword()}
+                        saving={isResettingPassword || loadingState === "resetPassword"}
+                        canSave={Boolean(typedNewPassword && typedConfirmPassword)}
+                    />
+                </SettingsGroup>
+                <FieldError
+                    message={
+                        (errors.newPassword?.message as string) ||
+                        (errors.confirmPassword?.message as string)
+                    }
+                />
+            </form>
 
-            <Box>
-                <Text as="label" size="2" weight="medium" htmlFor="newPassword">
-                    New Password
-                </Text>
-                <TextField.Root
-                    id="newPassword"
-                    type="password"
-                    placeholder="Enter new password"
-                    {...register("newPassword", {
-                        required: "New password is required",
-                        minLength: {
-                            value: 8,
-                            message: "Password must be at least 8 characters",
-                        },
-                    })}
-                >
-                    <TextField.Slot>
-                        <Lock className="w-5 h-5 text-gray-400" />
-                    </TextField.Slot>
-                </TextField.Root>
-                {errors.newPassword && (
-                    <Flex align="center" gap="1" mt="1.5" className="text-red-500">
-                        <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                        <Text size="2" color="red">
-                            {errors.newPassword?.message as string}
-                        </Text>
-                    </Flex>
-                )}
-            </Box>
-
-            <Box>
-                <Text as="label" size="2" weight="medium" htmlFor="confirmPassword">
-                    Confirm Password
-                </Text>
-                <TextField.Root
-                    id="confirmPassword"
-                    type="password"
-                    placeholder="Confirm new password"
-                    {...register("confirmPassword", {
-                        required: "Please confirm your password",
-                        validate: (value) =>
-                            value === watch("newPassword") || "Passwords do not match",
-                    })}
-                >
-                    <TextField.Slot>
-                        <ShieldCheck className="w-5 h-5 text-indigo-500" />
-                    </TextField.Slot>
-                </TextField.Root>
-                {errors.confirmPassword && (
-                    <Flex align="center" gap="1" mt="1.5" className="text-red-500">
-                        <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                        <Text size="2" color="red">
-                            {errors.confirmPassword?.message as string}
-                        </Text>
-                    </Flex>
-                )}
-            </Box>
-
-            <Button
-                type="button"
-                onClick={handleResetPassword}
-                loading={isResettingPassword || loadingState === "resetPassword"}
-                disabled={isResettingPassword || loadingState === "resetPassword"}
-                style={{ width: "100%" }}
-            >
-                Update Password
-            </Button>
+            <SettingsGroup>
+                <SettingsItem
+                    icon={<ArrowLeft size={16} />}
+                    label="Back"
+                    chevron={false}
+                    disabled={isResettingPassword}
+                    onClick={() => {
+                        setApiError(null);
+                        setSuccessMessage(null);
+                        setViewMode("OTP_SUCCESS");
+                    }}
+                />
+            </SettingsGroup>
         </div>
     );
 
     const renderPasswordUpdatedView = () => (
-        <div className="space-y-4">
-            <Box className="p-2.5 text-center">
-                <Text size="2">Your password has been updated successfully.</Text>
-            </Box>
-            <Button
-                type="button"
+        <SettingsGroup>
+            <SettingsItem
+                icon={<ArrowRight size={16} />}
+                label="Continue"
+                chevron={false}
                 onClick={() => handleVerifySuccess("OTP", tokenRef.current)}
-                style={{ width: "100%" }}
-            >
-                Continue
-            </Button>
-        </div>
+            />
+        </SettingsGroup>
     );
 
     /* =====================================================
@@ -721,27 +696,24 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
 
     return (
         <AlertDialog.Root open={isOpen} onOpenChange={onOpenChange}>
-            <AlertDialog.Content maxWidth="400px" className="relative p-6 overflow-hidden">
-                {/* CLOSE */}
-                <Box className="absolute top-3 right-3">
-                    <AlertDialog.Cancel>
-                        <IconButton variant="ghost" color="gray" type="button" size="2">
-                            <MdClose className="w-5 h-5" />
-                        </IconButton>
-                    </AlertDialog.Cancel>
-                </Box>
-
+            <AlertDialog.Content maxWidth="448px" className="overflow-hidden">
                 {/* HEADER */}
                 <Flex direction="column" align="center" className="text-center pt-2">
-                    <AlertDialog.Title className="text-center">
-                        {VIEW_TITLES[viewMode] || title}
-                    </AlertDialog.Title>
-
-                    {subtitleAccount && (
-                        <AlertDialog.Description size="2" my="2" className="text-center">
-                            Account: <strong>{subtitleAccount}</strong>
-                        </AlertDialog.Description>
-                    )}
+                    <DialogHeader
+                        icon={VIEW_ICONS[viewMode]?.[0] ?? Lock}
+                        tone={VIEW_ICONS[viewMode]?.[1] ?? "accent"}
+                        title={VIEW_TITLES[viewMode] || title}
+                        description={
+                            // The password and code steps show it as a row.
+                            subtitleAccount &&
+                            viewMode !== "PASSWORD" &&
+                            viewMode !== "ENTER_OTP" ? (
+                                <>
+                                    Account: <strong>{subtitleAccount}</strong>
+                                </>
+                            ) : undefined
+                        }
+                    />
 
                     {/* SUCCESS NOTIFICATION */}
                     <AnimatePresence>
@@ -788,7 +760,7 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
                     </AnimatePresence>
 
                     {/* DYNAMIC VIEW CONTAINER */}
-                    <Box width="100%" my="3" className="text-left">
+                    <Box width="100%" mt="5" className="text-left">
                         <AnimatePresence mode="wait">
                             <motion.div
                                 key={viewMode}

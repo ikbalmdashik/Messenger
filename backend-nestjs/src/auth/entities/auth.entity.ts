@@ -11,6 +11,7 @@ import {
 } from "typeorm";
 
 import { ChatMessageEntity } from "@/chat/entities/chat.entity";
+import { MailAccountEntity } from "./mail-account.entity";
 
 /*
  * ============================================================
@@ -43,10 +44,16 @@ export interface UserSocialLink {
 }
 
 /**
- * Extra contact info. Account email and phone
- * live in their own columns.
+ * Extra contact info. Phone lives in its own column;
+ * the sign-in email lives on the mail account and is
+ * never shown publicly.
  */
 export interface UserContact {
+  /**
+   * Public email shown on the profile (Privacy → Contact
+   * details). Can be the sign-in email, or any other.
+   */
+  email?: string;
   website?: string;
   socials?: UserSocialLink[];
 }
@@ -93,6 +100,32 @@ export const DEFAULT_GROUP_SETTINGS: UserGroupSettings = {
   whoCanAddMe: "EVERYONE",
 };
 
+/**
+ * Who can see my online status / last seen.
+ * EVERYONE: anyone I share a chat or group with.
+ * DIRECT:   only people I have a 1:1 chat with.
+ */
+export type ActivityVisibility =
+  | "EVERYONE"
+  | "DIRECT"
+  | "NOBODY";
+
+export interface UserActivityPrivacy {
+  onlineStatus: ActivityVisibility;
+  lastSeen: ActivityVisibility;
+  /** Others see "Seen" when I read their messages. */
+  readReceipts: boolean;
+  /** Others see "typing…" while I type. */
+  typingIndicator: boolean;
+}
+
+export const DEFAULT_ACTIVITY_PRIVACY: UserActivityPrivacy = {
+  onlineStatus: "EVERYONE",
+  lastSeen: "EVERYONE",
+  readReceipts: true,
+  typingIndicator: true,
+};
+
 export const DEFAULT_PRIVACY: UserPrivacy = {
   contact: "CONTACTS",
   education: "EVERYONE",
@@ -110,22 +143,35 @@ export class UsersEntity {
   @Column()
   phone: string;
 
+  /**
+   * Mail account this chat profile belongs to (the
+   * login). Email and password live there.
+   */
   @Column()
-  email: string;
+  @Index()
+  accountId: number;
 
-  @Column()
-  password: string;
+  @ManyToOne(
+    () => MailAccountEntity,
+    (account) => account.profiles,
+    { onDelete: "CASCADE" },
+  )
+  @JoinColumn({ name: "accountId" })
+  account: MailAccountEntity;
 
   @Column({
     unique: true,
     nullable: true,
   })
-  @Index()
   publicId: string;
 
   @Column()
   role: string;
 
+  /**
+   * "Verified" badge: copied from the owning mail
+   * account when it is verified or the profile moves.
+   */
   @Column({
     default: false,
   })
@@ -175,6 +221,16 @@ export class UsersEntity {
     nullable: true,
   })
   privacy: UserPrivacy | null;
+
+  /**
+   * Online / last seen / read receipts / typing.
+   * Null means DEFAULT_ACTIVITY_PRIVACY.
+   */
+  @Column({
+    type: "jsonb",
+    nullable: true,
+  })
+  activityPrivacy: UserActivityPrivacy | null;
 
   @Column({
     type: "jsonb",
@@ -239,8 +295,18 @@ export class AuthTokenEntity {
   @PrimaryGeneratedColumn()
   id: number;
 
-  @Column()
-  userId: number;
+  /** Mail account the token is for (null: setup of a new email). */
+  @Column({ type: "integer", nullable: true })
+  @Index()
+  accountId: number | null;
+
+  /** Chat profile involved (e.g. a profile being moved). */
+  @Column({ type: "integer", nullable: true })
+  userId: number | null;
+
+  /** Email involved (setup of a new account, a new email). */
+  @Column({ type: "varchar", length: 320, nullable: true })
+  email: string | null;
 
   @Column({
     unique: true,
@@ -274,9 +340,9 @@ export enum OtpType {
 
 @Entity("auth_otps")
 @Index(
-  "IDX_USER_OTP_LOOKUP",
+  "IDX_ACCOUNT_OTP_LOOKUP",
   [
-    "userId",
+    "accountId",
     "usedFor",
     "isUsed",
     "expiresAt",
@@ -289,18 +355,18 @@ export class AuthOtpEntity {
   @Column({
     type: "int",
   })
-  userId: number;
+  accountId: number;
 
   @ManyToOne(
-    () => UsersEntity,
+    () => MailAccountEntity,
     {
       onDelete: "CASCADE",
     },
   )
   @JoinColumn({
-    name: "userId",
+    name: "accountId",
   })
-  user: UsersEntity;
+  account: MailAccountEntity;
 
   @Column({
     length: 255,
@@ -353,20 +419,42 @@ export class UserSessionEntity {
   @PrimaryGeneratedColumn()
   sessionId: number;
 
+  /** The signed-in mail account. */
   @Column()
-  userId: number;
+  @Index()
+  accountId: number;
 
   @ManyToOne(
-    () => UsersEntity,
-    (user) => user.sessions,
+    () => MailAccountEntity,
     {
       onDelete: "CASCADE",
     },
   )
   @JoinColumn({
+    name: "accountId",
+  })
+  account: MailAccountEntity;
+
+  /**
+   * The chat profile in use. Null until the account
+   * creates (or picks) one.
+   */
+  @Column({ type: "integer", nullable: true })
+  @Index()
+  userId: number | null;
+
+  @ManyToOne(
+    () => UsersEntity,
+    (user) => user.sessions,
+    {
+      onDelete: "SET NULL",
+      nullable: true,
+    },
+  )
+  @JoinColumn({
     name: "userId",
   })
-  user: UsersEntity;
+  user: UsersEntity | null;
 
   /**
    * Unique identifier for the JWT/session.

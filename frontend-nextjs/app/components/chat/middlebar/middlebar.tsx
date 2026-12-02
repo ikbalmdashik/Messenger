@@ -39,6 +39,7 @@ import {
   Reply,
   Send,
   ShieldBan,
+  EyeOff,
   TimerOff,
   TimerReset,
   Trash2,
@@ -73,14 +74,17 @@ import API_ENDPOINTS, {
 } from "@/app/routes/api";
 
 import Link from "next/link";
+import SettingsLink from "@/app/lib/settingsLink";
 import { toast } from "sonner";
 
 import { getErrorMessage } from "@/app/lib/apiError";
 import useConfirm from "../../shared/useConfirm";
+import { DialogActions, DialogHeader } from "../../shared/DialogParts";
 import EmojiPicker from "./EmojiPicker";
 import ProfileHoverCard from "../../shared/ProfileHoverCard";
 import {
   BLOCK_UPDATED_EVENT,
+  IGNORE_UPDATED_EVENT,
   SUSPENSION_UPDATED_EVENT,
 } from "@/app/lib/chatEvents";
 import {
@@ -319,7 +323,7 @@ const StatusIcon = React.memo(
             h-3.5
             w-3.5
             shrink-0
-            text-sky-400
+            text-sidebar-primary
           "
         />
       );
@@ -334,7 +338,7 @@ const StatusIcon = React.memo(
             h-3.5
             w-3.5
             shrink-0
-            text-slate-400
+            text-muted-foreground
           "
         />
       );
@@ -346,7 +350,7 @@ const StatusIcon = React.memo(
           h-3.5
           w-3.5
           shrink-0
-          text-slate-400
+          text-muted-foreground
         "
       />
     );
@@ -890,6 +894,13 @@ const Middlebar: React.FC<
     blockedByMe: false,
     blockedMe: false,
   });
+
+  /**
+   * DIRECT only: I ignore the other person, so
+   * their new messages are held back.
+   */
+  const [ignoredByMe, setIgnoredByMe] =
+    useState(false);
 
 
   const [
@@ -1991,12 +2002,23 @@ const Middlebar: React.FC<
     const handleMessagesSeen = (data: {
       conversationId: number;
       readerId: number;
+      /** Whose messages turned "seen" (read receipts can be per person). */
+      senderIds?: number[];
     }) => {
       if (
         Number(data?.conversationId) !==
           numericConversationId ||
         Number(data?.readerId) ===
           senderIdRef.current
+      ) {
+        return;
+      }
+
+      if (
+        Array.isArray(data.senderIds) &&
+        !data.senderIds
+          .map(Number)
+          .includes(Number(senderIdRef.current))
       ) {
         return;
       }
@@ -2279,6 +2301,33 @@ const Middlebar: React.FC<
       handleBlockUpdated,
     );
 
+    const handleIgnoreUpdated = (data: {
+      userId: number;
+      ignoredByMe: boolean;
+    }) => {
+      // Keep the rightbar (profile panel) in sync.
+      window.dispatchEvent(
+        new CustomEvent(IGNORE_UPDATED_EVENT, {
+          detail: {
+            userId: Number(data?.userId),
+            ignoredByMe: Boolean(data?.ignoredByMe),
+          },
+        }),
+      );
+
+      if (
+        Number(data?.userId) ===
+        partnerIdRef.current
+      ) {
+        setIgnoredByMe(Boolean(data?.ignoredByMe));
+      }
+    };
+
+    socket.on(
+      "ignore_updated",
+      handleIgnoreUpdated,
+    );
+
     const handleSuspensionUpdated = (data: {
       conversationId: number;
     }) => {
@@ -2388,6 +2437,11 @@ const Middlebar: React.FC<
       socket.off(
         "block_updated",
         handleBlockUpdated,
+      );
+
+      socket.off(
+        "ignore_updated",
+        handleIgnoreUpdated,
       );
 
       socket.off(
@@ -3081,6 +3135,8 @@ const Middlebar: React.FC<
       blockedMe: false,
     });
 
+    setIgnoredByMe(false);
+
     if (!partnerUserId) {
       return;
     }
@@ -3096,6 +3152,19 @@ const Middlebar: React.FC<
       .then((response) => {
         if (!cancelled && response.data) {
           setBlockStatus(response.data);
+        }
+      })
+      .catch(() => undefined);
+
+    axios
+      .post<{ ignoredByMe: boolean }>(
+        API_ENDPOINTS.IgnoreStatus,
+        { userId: partnerUserId },
+        { withCredentials: true },
+      )
+      .then((response) => {
+        if (!cancelled) {
+          setIgnoredByMe(Boolean(response.data?.ignoredByMe));
         }
       })
       .catch(() => undefined);
@@ -3627,16 +3696,15 @@ const Middlebar: React.FC<
           className="
             mb-3
             rounded-full
-            bg-slate-100
+            bg-muted
             p-4
-            dark:bg-slate-800/50
           "
         >
           <MessageSquare
             className="
               h-8
               w-8
-              text-sky-500
+              text-sidebar-primary
               opacity-80
             "
           />
@@ -3646,8 +3714,7 @@ const Middlebar: React.FC<
           size="3"
           weight="bold"
           className="
-            text-slate-700
-            dark:text-slate-200
+            text-foreground
           "
         >
           No Conversation Selected
@@ -3750,8 +3817,7 @@ const Middlebar: React.FC<
                       block
                       max-w-[180px]
                       truncate
-                      text-slate-800
-                      dark:text-slate-100
+                      text-foreground
                       sm:max-w-[300px]
                     "
                   >
@@ -3763,7 +3829,7 @@ const Middlebar: React.FC<
                   {typingLabel ? (
                     <Text
                       size="1"
-                      className="block truncate font-medium text-sky-500"
+                      className="block truncate font-medium text-sidebar-primary"
                     >
                       {typingLabel}
                     </Text>
@@ -3840,9 +3906,8 @@ const Middlebar: React.FC<
                         truncate
                         text-base
                         font-bold
-                        text-slate-800
+                        text-foreground
                         hover:underline
-                        dark:text-slate-100
                         sm:max-w-[300px]
                       "
                     >
@@ -3858,8 +3923,7 @@ const Middlebar: React.FC<
                     className="
                       max-w-[180px]
                       truncate
-                      text-slate-800
-                      dark:text-slate-100
+                      text-foreground
                       sm:max-w-[300px]
                     "
                   >
@@ -3900,7 +3964,7 @@ const Middlebar: React.FC<
               {partnerTyping ? (
                 <Text
                   size="1"
-                  className="block truncate font-medium text-sky-500"
+                  className="block truncate font-medium text-sidebar-primary"
                 >
                   typing…
                 </Text>
@@ -3913,15 +3977,21 @@ const Middlebar: React.FC<
                       : "text-[var(--gray-a10)]"
                   }`}
                 >
+                  {/* Hidden by their privacy: show neither. */}
                   {presence.isOnline
                     ? "Online"
-                    : formatLastSeen(
-                        presence.lastSeenAt,
-                      )}
+                    : presence.lastSeenAt
+                      ? formatLastSeen(
+                          presence.lastSeenAt,
+                        )
+                      : null}
                   {selectedUser?.publicId && (
                     <span className="text-[var(--gray-a9)]">
-                      {" "}
-                      · @{selectedUser.publicId}
+                      {presence.isOnline ||
+                      presence.lastSeenAt
+                        ? " · "
+                        : ""}
+                      @{selectedUser.publicId}
                     </span>
                   )}
                 </Text>
@@ -4061,7 +4131,7 @@ const Middlebar: React.FC<
               color="gray"
               className="
                 rounded-full
-                bg-[var(--color-background)]
+                bg-card
                 px-3
                 py-1
                 shadow-sm
@@ -4116,16 +4186,15 @@ const Middlebar: React.FC<
               className="
                 mb-3
                 rounded-full
-                bg-slate-100
+                bg-muted
                 p-4
-                dark:bg-slate-800/50
               "
             >
               <MessageSquare
                 className="
                   h-7
                   w-7
-                  text-slate-400
+                  text-muted-foreground
                 "
               />
             </Box>
@@ -4134,8 +4203,7 @@ const Middlebar: React.FC<
               size="3"
               weight="medium"
               className="
-                text-slate-700
-                dark:text-slate-200
+                text-foreground
               "
             >
               No messages yet
@@ -4353,7 +4421,7 @@ const Middlebar: React.FC<
                             className={`shrink-0 ${isMine ? "mr-auto" : ""}`}
                           >
                             {isSelected ? (
-                              <CheckCircle2 className="h-5 w-5 text-sky-500" />
+                              <CheckCircle2 className="h-5 w-5 text-sidebar-primary" />
                             ) : (
                               <Circle className="h-5 w-5 text-[var(--gray-a8)]" />
                             )}
@@ -4629,7 +4697,7 @@ const Middlebar: React.FC<
                                   href={`/${encodeURIComponent(
                                     senderMember.publicId,
                                   )}`}
-                                  className="mb-0.5 px-1 text-xs font-semibold text-sky-600 hover:underline dark:text-sky-400"
+                                  className="mb-0.5 px-1 text-xs font-semibold text-sidebar-primary hover:underline dark:text-sidebar-primary"
                                 >
                                   {senderMember.fullName}
                                 </Link>
@@ -4701,17 +4769,15 @@ const Middlebar: React.FC<
                                   : isMine
                                     ? `
                                       rounded-br-xs
-                                      bg-sky-600
-                                      text-white
+                                      bg-primary
+                                      text-primary-foreground
                                     `
                                     : `
                                       rounded-bl-xs
                                       border
                                       border-[var(--gray-a3)]
-                                      bg-slate-200/80
-                                      text-slate-900
-                                      dark:bg-slate-800/80
-                                      dark:text-slate-100
+                                      bg-muted
+                                      text-foreground
                                     `
                               }
                             `}
@@ -4753,8 +4819,8 @@ const Middlebar: React.FC<
                                     text-xs
                                     ${
                                       isMine
-                                        ? "border-white/70 bg-white/15 text-white/90"
-                                        : "border-sky-500 bg-black/5 dark:bg-white/5"
+                                        ? "border-primary-foreground/70 bg-primary-foreground/15 text-primary-foreground/90"
+                                        : "border-primary bg-foreground/5"
                                     }
                                   `}
                                 >
@@ -4851,7 +4917,7 @@ const Middlebar: React.FC<
                                           hover:scale-105
                                           ${
                                             group.mine
-                                              ? "border-sky-500/70"
+                                              ? "border-primary/70"
                                               : "border-[var(--gray-a4)]"
                                           }
                                         `}
@@ -5021,10 +5087,9 @@ const Middlebar: React.FC<
                   rounded-bl-xs
                   border
                   border-[var(--gray-a3)]
-                  bg-slate-200/80
+                  bg-muted
                   px-3.5
                   py-3
-                  dark:bg-slate-800/80
                 "
               >
                 {[0, 150, 300].map(
@@ -5036,8 +5101,7 @@ const Middlebar: React.FC<
                         w-1.5
                         animate-bounce
                         rounded-full
-                        bg-slate-500
-                        dark:bg-slate-400
+                        bg-muted-foreground
                       "
                       style={{
                         animationDelay: `${delay}ms`,
@@ -5107,6 +5171,31 @@ const Middlebar: React.FC<
           border-[var(--gray-a4)]
         "
       >
+        {!isGroup && ignoredByMe && !isBlocked && (
+          <Flex
+            align="center"
+            justify="center"
+            gap="2"
+            wrap="wrap"
+            mb="2"
+            className="rounded bg-[var(--gray-a2)] px-3 py-2"
+          >
+            <EyeOff className="h-4 w-4 shrink-0 text-[var(--gray-10)]" />
+
+            <Text size="1" color="gray">
+              You&apos;re ignoring {selectedUser?.fullName ?? "this person"}.
+              Their new messages are held back.
+            </Text>
+
+            <SettingsLink
+              tab="ignored"
+              className="text-xs text-[var(--accent-11)] hover:underline"
+            >
+              View ignored messages
+            </SettingsLink>
+          </Flex>
+        )}
+
         {selectingMessages ? (
           <Flex
             align="center"
@@ -5278,25 +5367,25 @@ const Middlebar: React.FC<
             gap="2"
             className="
               mb-2
-              rounded
+              rounded-xl
               border-l-4
-              border-sky-500
+              border-primary
               bg-[var(--gray-a2)]
               px-3
               py-1.5
             "
           >
             {editingMessage ? (
-              <Pencil className="h-4 w-4 shrink-0 text-sky-500" />
+              <Pencil className="h-4 w-4 shrink-0 text-sidebar-primary" />
             ) : (
-              <Reply className="h-4 w-4 shrink-0 text-sky-500" />
+              <Reply className="h-4 w-4 shrink-0 text-sidebar-primary" />
             )}
 
             <Box className="min-w-0 flex-1">
               <Text
                 size="1"
                 weight="bold"
-                className="block text-sky-600 dark:text-sky-400"
+                className="block text-sidebar-primary"
               >
                 {editingMessage
                   ? "Editing message"
@@ -5336,15 +5425,12 @@ const Middlebar: React.FC<
           align="center"
           gap="2"
           className="
-            rounded
-            border
-            border-[var(--gray-a4)]
-            bg-[var(--gray-a2)]
-            px-3
-            py-2
-            transition-colors
-            focus-within:border-[var(--accent-a7)]
-            focus-within:bg-[var(--gray-a1)]
+            luma-field
+            luma-field-textarea
+            min-h-10
+            py-1.5
+            pl-4
+            pr-1.5
           "
         >
           {/* Textarea */}
@@ -5473,40 +5559,31 @@ const Middlebar: React.FC<
         }}
       >
         <AlertDialog.Content maxWidth="420px">
-          <AlertDialog.Title>
-            {pendingDelete && pendingDelete.length > 1
-              ? `Delete ${pendingDelete.length} messages?`
-              : "Delete message?"}
-          </AlertDialog.Title>
+          <DialogHeader
+            icon={Trash2}
+            tone="danger"
+            title={
+              pendingDelete && pendingDelete.length > 1
+                ? `Delete ${pendingDelete.length} messages?`
+                : "Delete message?"
+            }
+            description={
+              <>
+                {canDeleteForEveryone
+                  ? "Delete for everyone removes it from the chat for all members. Delete for me only hides it from your view."
+                  : pendingDelete?.some(
+                        (chat) =>
+                          Number(chat.senderId) !==
+                          Number(senderId),
+                      )
+                    ? "This hides the selected messages from your view only. Others in the chat can still see them."
+                    : "This hides it from your view only."}{" "}
+                This can&apos;t be undone.
+              </>
+            }
+          />
 
-          <AlertDialog.Description size="2">
-            {canDeleteForEveryone
-              ? "Delete for everyone removes it from the chat for all members. Delete for me only hides it from your view."
-              : pendingDelete?.some(
-                    (chat) =>
-                      Number(chat.senderId) !==
-                      Number(senderId),
-                  )
-                ? "This hides the selected messages from your view only. Others in the chat can still see them."
-                : "This hides it from your view only."}{" "}
-            This can&apos;t be undone.
-          </AlertDialog.Description>
-
-          <Flex
-            gap="3"
-            mt="4"
-            justify="end"
-            wrap="wrap"
-          >
-            <AlertDialog.Cancel>
-              <Button
-                variant="soft"
-                color="gray"
-              >
-                Cancel
-              </Button>
-            </AlertDialog.Cancel>
-
+          <DialogActions>
             <AlertDialog.Action>
               <Button
                 variant={
@@ -5537,7 +5614,7 @@ const Middlebar: React.FC<
                 </Button>
               </AlertDialog.Action>
             )}
-          </Flex>
+          </DialogActions>
         </AlertDialog.Content>
       </AlertDialog.Root>
     </div>

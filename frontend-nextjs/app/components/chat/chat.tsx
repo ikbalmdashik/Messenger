@@ -4,6 +4,7 @@ import {
   useEffect,
   useState,
   useCallback,
+  useRef,
 } from "react";
 
 import axios from "axios";
@@ -14,7 +15,10 @@ import ChatSidebar, {
 import GroupPanel from "./group/GroupPanel";
 import useVerification from "../settings/useVerification";
 import useConfirm from "../shared/useConfirm";
-import { getErrorMessage } from "@/app/lib/apiError";
+import {
+  getErrorMessage,
+  PENDING_CONVERSATION_KEY,
+} from "@/app/lib/apiError";
 import { toast } from "sonner";
 import { GroupDetails } from "@/app/routes/api";
 import Middlebar from "./middlebar/middlebar";
@@ -26,6 +30,9 @@ import API_ENDPOINTS, {
 
 import FullScreenSpinner from "../spinner";
 import AuthRequired from "../shared/AuthRequired";
+import NoProfileScreen from "./NoProfileScreen";
+import AuthShell, { AuthNotice } from "../auth/AuthShell";
+import { SettingsGroup, SettingsItem } from "../settings/ui";
 
 import {
   Button,
@@ -39,11 +46,14 @@ import {
 import { useRouter } from "next/navigation";
 
 import Routes from "@/app/routes/routes";
+import useIsDesktop from "@/app/lib/useIsDesktop";
 
 import {
   Mail,
   ShieldAlert,
   RefreshCw,
+  Send,
+  ArrowLeftRight,
   CheckCircle2,
   AlertCircle,
   ArrowLeft,
@@ -73,6 +83,42 @@ export interface SelectedConversation {
 
 
 /* ============================================================
+   NAVIGATION (history.state, URL stays /chat)
+   Each screen is a step, like Settings: Back closes
+   the profile, then the chat. Coming back from
+   another page re-opens the chat you had open.
+============================================================ */
+
+type ChatView = "list" | "chat" | "profile";
+
+interface ChatHistoryState {
+  chatConversationId?: number | null;
+  chatView?: ChatView;
+  /** This entry was pushed by the chat page. */
+  chatPushed?: boolean;
+}
+
+const readChatState = (): ChatHistoryState =>
+  (window.history.state ?? {}) as ChatHistoryState;
+
+const pushChatState = (changes: ChatHistoryState) =>
+  window.history.pushState(
+    { ...window.history.state, ...changes, chatPushed: true },
+    "",
+    window.location.pathname,
+  );
+
+const replaceChatState = (changes: ChatHistoryState) =>
+  window.history.replaceState(
+    { ...window.history.state, ...changes },
+    "",
+    window.location.pathname,
+  );
+
+const isPhoneLayout = () =>
+  !window.matchMedia("(min-width: 768px)").matches;
+
+/* ============================================================
    COMPONENT
 ============================================================ */
 
@@ -81,6 +127,30 @@ const ChatComponent = () => {
   /* ==========================================================
      AUTHENTICATION
   ========================================================== */
+
+  /** Layout for this screen (null until known). */
+  const isDesktop = useIsDesktop();
+
+  /**
+   * The chat list finished its first load. Until then
+   * a full-screen spinner covers the page.
+   */
+  const [appReady, setAppReady] = useState(false);
+
+  const handleSidebarReady = useCallback(
+    () => setAppReady(true),
+    [],
+  );
+
+  // Never hang on the spinner (e.g. a slow network).
+  useEffect(() => {
+    const timer = setTimeout(() => setAppReady(true), 8000);
+
+    return () => clearTimeout(timer);
+  }, []);
+
+  /** Signed in, but the account has no chat profile yet. */
+  const [noProfileEmail, setNoProfileEmail] = useState<string | null>(null);
 
   const [isCheckingAuth, setIsCheckingAuth] =
     useState(true);
@@ -172,6 +242,11 @@ const ChatComponent = () => {
         setGroupDetails(null);
         setShowChatMobile(false);
         setShowMobileProfile(false);
+
+        replaceChatState({
+          chatConversationId: null,
+          chatView: "list",
+        });
       },
       [conversationId],
     );
@@ -186,6 +261,62 @@ const ChatComponent = () => {
 
   const [showMobileProfile, setShowMobileProfile] =
     useState(false);
+
+  /** Conversation being re-opened from history. */
+  const restoringIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    // Back from Settings / a profile, or a reload:
+    // ask the sidebar to re-open the last chat.
+    const { chatConversationId } = readChatState();
+
+    if (chatConversationId) {
+      restoringIdRef.current = chatConversationId;
+
+      try {
+        sessionStorage.setItem(
+          PENDING_CONVERSATION_KEY,
+          String(chatConversationId),
+        );
+      } catch {
+        restoringIdRef.current = null;
+      }
+    }
+
+    const handlePop = (event: PopStateEvent) => {
+      const view = ((event.state ?? {}) as ChatHistoryState).chatView;
+
+      setShowChatMobile(view === "chat" || view === "profile");
+      setShowMobileProfile(view === "profile");
+    };
+
+    window.addEventListener("popstate", handlePop);
+
+    return () => window.removeEventListener("popstate", handlePop);
+  }, []);
+
+  /** Mobile back from the chat to the list. */
+  const closeMobileChat = () => {
+    if (readChatState().chatPushed && readChatState().chatView === "chat") {
+      window.history.back();
+      return;
+    }
+
+    replaceChatState({ chatView: "list" });
+    setShowChatMobile(false);
+    setShowMobileProfile(false);
+  };
+
+  /** Mobile back from the profile to the chat. */
+  const closeMobileProfile = () => {
+    if (readChatState().chatPushed && readChatState().chatView === "profile") {
+      window.history.back();
+      return;
+    }
+
+    replaceChatState({ chatView: "chat" });
+    setShowMobileProfile(false);
+  };
 
 
   /* ==========================================================
@@ -321,6 +452,16 @@ const ChatComponent = () => {
         }
 
         const user = response.data;
+
+        /* -----------------------------------------------
+           SIGNED IN, NO CHAT PROFILE YET
+        ------------------------------------------------ */
+
+        if (user?.accountId && user.needsProfile) {
+          // Stay here: the page offers to create / add one.
+          setNoProfileEmail(user.email || "");
+          return;
+        }
 
         /* -----------------------------------------------
            NOT AUTHENTICATED
@@ -768,8 +909,41 @@ const ChatComponent = () => {
 
 
     /* -----------------------------------------------
-       MOBILE
+       HISTORY + MOBILE
     ------------------------------------------------ */
+
+    const restoring =
+      restoringIdRef.current === selectedConversationId;
+
+    restoringIdRef.current = null;
+
+    if (restoring) {
+      // Re-opened from history: keep that screen.
+      const view = readChatState().chatView;
+
+      setShowChatMobile(view === "chat" || view === "profile");
+      setShowMobileProfile(view === "profile");
+      return;
+    }
+
+    if (isPhoneLayout()) {
+      // A new screen: Back returns to the list.
+      if (readChatState().chatView === "chat") {
+        replaceChatState({
+          chatConversationId: selectedConversationId,
+        });
+      } else {
+        pushChatState({
+          chatConversationId: selectedConversationId,
+          chatView: "chat",
+        });
+      }
+    } else {
+      replaceChatState({
+        chatConversationId: selectedConversationId,
+        chatView: "chat",
+      });
+    }
 
     setShowChatMobile(true);
 
@@ -790,6 +964,8 @@ const ChatComponent = () => {
           null ||
         isGroup
       ) {
+
+        pushChatState({ chatView: "profile" });
 
         setShowMobileProfile(
           true
@@ -816,6 +992,14 @@ const ChatComponent = () => {
 
 
   /* ==========================================================
+     NO CHAT PROFILE YET
+  ========================================================== */
+
+  if (noProfileEmail !== null) {
+    return <NoProfileScreen email={noProfileEmail} />;
+  }
+
+  /* ==========================================================
      AUTH FAILED
   ========================================================== */
 
@@ -839,309 +1023,73 @@ const ChatComponent = () => {
     isEmailVerified === false
   ) {
 
+    // Same card and rows as the sign-in pages.
     return (
-      <div className="min-h-[100dvh] flex items-center justify-center p-4">
+      <AuthShell
+        title="Confirm your email"
+        icon={ShieldAlert}
+        tone="warning"
+        description="Your account needs email confirmation before you can use Messenger."
+      >
+        {verificationMessage && (
+          <AuthNotice type={verificationMessage.type === "success" ? "success" : "error"}>
+            {verificationMessage.message}
+          </AuthNotice>
+        )}
 
-        <Box className="w-full max-w-md">
-
-          {/* ---------------------------------------------
-              HEADER
-          --------------------------------------------- */}
-
-          <Flex
-            align="center"
-            justify="center"
-            gap="3"
-            mb="6"
-          >
-
-            <MessageCircle className="w-8 h-8 text-sky-500" />
-
-            <Text
-              size="8"
-              weight="bold"
-              className="bg-gradient-to-r from-sky-500 to-indigo-500 bg-clip-text text-transparent"
-            >
-              Messenger
-            </Text>
-
-          </Flex>
-
-
-          {/* ---------------------------------------------
-              CARD
-          --------------------------------------------- */}
-
-          <Box>
-
-            <Flex
-              direction="column"
-              align="center"
-              gap="4"
-              className="text-center"
-            >
-
-              {/* -----------------------------------------
-                  ICON
-              ----------------------------------------- */}
-
-              <Box className="relative mt-2">
-
-                <Box className="absolute -inset-1 rounded-full bg-amber-500/20 blur-md animate-pulse" />
-
-                <Flex
-                  align="center"
-                  justify="center"
-                  className="relative w-16 h-16 rounded-full bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800"
-                >
-
-                  <ShieldAlert className="w-8 h-8 text-amber-500" />
-
-                </Flex>
-
-              </Box>
-
-
-              {/* -----------------------------------------
-                  TITLE
-              ----------------------------------------- */}
-
-              <Box className="space-y-1">
-
-                <Badge
-                  color="amber"
-                  variant="soft"
-                  radius="full"
-                  size="2"
-                >
-                  Account Unverified
+        <Flex direction="column" gap="4">
+          <SettingsGroup title="Your account">
+            <SettingsItem
+              icon={<Mail size={16} />}
+              label={userEmail}
+              trailing={
+                <Badge color="amber" variant="soft" radius="full">
+                  Pending
                 </Badge>
-
-                <Text
-                  as="p"
-                  size="2"
-                  color="gray"
-                  className="mt-2 max-w-xs mx-auto"
-                >
-                  Your account requires
-                  email verification before
-                  you can access Messenger.
-                </Text>
-
-              </Box>
-
-
-              {/* -----------------------------------------
-                  NOTIFICATION
-              ----------------------------------------- */}
-
-              {verificationMessage && (
-
-                <Callout.Root
-                  color={
-                    verificationMessage.type ===
-                      "success"
-                      ? "green"
-                      : "red"
-                  }
-                  size="1"
-                  variant="soft"
-                  className="w-full"
-                >
-
-                  <Callout.Icon>
-
-                    {verificationMessage.type ===
-                      "success" ? (
-
-                      <CheckCircle2 className="w-4 h-4" />
-
-                    ) : (
-
-                      <AlertCircle className="w-4 h-4" />
-
-                    )}
-
-                  </Callout.Icon>
-
-                  <Callout.Text size="2">
-
-                    {
-                      verificationMessage.message
-                    }
-
-                  </Callout.Text>
-
-                </Callout.Root>
-
-              )}
-
-
-              {/* -----------------------------------------
-                  EMAIL
-              ----------------------------------------- */}
-
-              <Box className="w-full bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-lg p-3">
-
-                <Flex
-                  align="center"
-                  justify="between"
-                >
-
-                  <Flex
-                    align="center"
-                    gap="2"
-                    className="overflow-hidden"
-                  >
-
-                    <Mail className="w-4 h-4 text-slate-400 shrink-0" />
-
-                    <Text
-                      size="2"
-                      weight="bold"
-                      className="truncate"
-                    >
-                      {userEmail}
-                    </Text>
-
-                  </Flex>
-
-                  <Badge
-                    color="amber"
-                    variant="surface"
-                    size="1"
-                  >
-                    Pending
-                  </Badge>
-
-                </Flex>
-
-              </Box>
-
-
-              {/* -----------------------------------------
-                  SEND VERIFICATION
-              ----------------------------------------- */}
-
-              <Button
-                type="button"
-                onClick={
-                  handleSendVerification
-                }
-                loading={
-                  resendLoading
-                }
-                disabled={
-                  resendCooldown > 0 ||
-                  resendLoading
-                }
-                size="2"
-                style={{
-                  width: "100%",
-                }}
-              >
-
-                {resendCooldown > 0 ? (
-
-                  <Flex
-                    align="center"
-                    gap="2"
-                    justify="center"
-                  >
-
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-
-                    Resend in{" "}
-                    {resendCooldown}s
-
-                  </Flex>
-
+              }
+            />
+            <SettingsItem
+              icon={
+                resendCooldown > 0 ? (
+                  <RefreshCw size={16} className="animate-spin" />
                 ) : (
+                  <Send size={16} />
+                )
+              }
+              label={
+                resendCooldown > 0
+                  ? `Resend in ${resendCooldown}s`
+                  : "Send verification link"
+              }
+              chevron={false}
+              loading={resendLoading}
+              disabled={resendCooldown > 0 || resendLoading}
+              onClick={handleSendVerification}
+            />
+          </SettingsGroup>
 
-                  <Flex
-                    align="center"
-                    gap="2"
-                    justify="center"
-                  >
-
-                    <Mail className="w-4 h-4" />
-
-                    Send Verification Link
-
-                  </Flex>
-
-                )}
-
-              </Button>
-
-
-              {/* -----------------------------------------
-                  LOGOUT / DIFFERENT ACCOUNT
-              ----------------------------------------- */}
-
-              <Button
-                type="button"
-                variant="outline"
-                color="gray"
-                size="2"
-                onClick={
-                  async () => {
-
-                    try {
-
-                      await axios.post(
-                        API_ENDPOINTS.Logout,
-                        {},
-                        {
-                          withCredentials: true,
-                        }
-                      );
-
-                    } catch (
-                    error
-                    ) {
-
-                      console.error(
-                        "Logout failed:",
-                        error
-                      );
-
-                    } finally {
-
-                      router.push(
-                        Routes.Login
-                      );
-
-                    }
-
-                  }
+          <SettingsGroup>
+            <SettingsItem
+              icon={<ArrowLeftRight size={16} />}
+              label="Use a different account"
+              chevron={false}
+              onClick={async () => {
+                try {
+                  await axios.post(
+                    API_ENDPOINTS.Logout,
+                    {},
+                    { withCredentials: true },
+                  );
+                } catch (error) {
+                  console.error("Logout failed:", error);
+                } finally {
+                  router.push(Routes.Login);
                 }
-                style={{
-                  width: "100%",
-                }}
-              >
-
-                <Flex
-                  align="center"
-                  gap="2"
-                  justify="center"
-                >
-
-                  <ArrowLeft className="w-4 h-4" />
-
-                  Use Different Account
-
-                </Flex>
-
-              </Button>
-
-            </Flex>
-
-          </Box>
-
-        </Box>
-
-      </div>
+              }}
+            />
+          </SettingsGroup>
+        </Flex>
+      </AuthShell>
     );
 
   }
@@ -1186,11 +1134,20 @@ const ChatComponent = () => {
       {confirmDialog}
       {verificationModal}
 
+      {/* Whole app loading: covers the page until the
+          chat list has loaded, so it appears at once. */}
+      {(!appReady || isDesktop === null) && (
+        <FullScreenSpinner opaque label="Loading your chats…" />
+      )}
+
       {/* ====================================================
           MOBILE
       ==================================================== */}
 
-      <div className="md:hidden min-h-0 flex-1 relative">
+      {/* Only the layout for this screen is mounted:
+          one chat list and one socket, not two. */}
+      {isDesktop === false && (
+      <div className="min-h-0 flex-1 relative">
 
         {/* -----------------------------------------------
             SIDEBAR
@@ -1208,6 +1165,10 @@ const ChatComponent = () => {
             onConversationRemoved={
               handleConversationRemoved
             }
+            onReady={handleSidebarReady}
+            // Phone: the list is its own screen, so
+            // nothing stays highlighted on it.
+            activeConversationId={null}
           />
 
         )}
@@ -1241,17 +1202,7 @@ const ChatComponent = () => {
                 handleGroupChange
               }
               selfDeactivated={selfDeactivated}
-              onBack={() => {
-
-                setShowChatMobile(
-                  false
-                );
-
-                setShowMobileProfile(
-                  false
-                );
-
-              }}
+              onBack={closeMobileChat}
               onOpenProfile={
                 handleOpenMobileProfile
               }
@@ -1279,11 +1230,7 @@ const ChatComponent = () => {
                     conversationId ?? -1
                   )
                 }
-                onBack={() => {
-                  setShowMobileProfile(
-                    false
-                  );
-                }}
+                onBack={closeMobileProfile}
               />
             ) : (
             <Rightbar
@@ -1296,26 +1243,23 @@ const ChatComponent = () => {
                 null
               }
               conversationId={conversationId}
-              onBack={() => {
-
-                setShowMobileProfile(
-                  false
-                );
-
-              }}
+              onBack={closeMobileProfile}
             />
             )
 
           )}
 
       </div>
+      )}
 
 
       {/* ====================================================
           DESKTOP
       ==================================================== */}
 
-      <div className="hidden md:flex min-h-0 flex-1 w-full overflow-hidden">
+      {isDesktop === true && (
+      // Three cards with gutters; the gutters are the resizers.
+      <div className="flex min-h-0 flex-1 w-full overflow-hidden p-3">
 
         {/* ==================================================
             SIDEBAR
@@ -1325,7 +1269,9 @@ const ChatComponent = () => {
           // shrink-0 + min-w-0 + overflow-hidden: the
           // width only changes with the resizer, never
           // with long message previews.
-          className="h-full min-h-0 min-w-0 shrink-0 overflow-hidden flex flex-col border-r"
+          // shrink (not shrink-0) so the gutters and padding
+          // fit; min-w-0 keeps long previews from resizing it.
+          className="app-card app-card-page h-full min-h-0 min-w-0 shrink flex flex-col"
           style={{
             width:
               `${sidebarWidth}%`,
@@ -1342,6 +1288,10 @@ const ChatComponent = () => {
             onConversationRemoved={
               handleConversationRemoved
             }
+            onReady={handleSidebarReady}
+            activeConversationId={
+              conversationId
+            }
           />
 
         </div>
@@ -1357,7 +1307,10 @@ const ChatComponent = () => {
               "left"
             );
           }}
-          className="w-1 shrink-0 cursor-col-resize bg-white/10 transition hover:bg-blue-500"
+          role="separator"
+          aria-orientation="vertical"
+          data-dragging={dragging === "left"}
+          className="panel-resizer"
         />
 
 
@@ -1366,7 +1319,7 @@ const ChatComponent = () => {
         ================================================== */}
 
         <div
-          className="h-full min-h-0 min-w-0 shrink-0 overflow-hidden flex flex-col"
+          className="app-card app-card-page h-full min-h-0 min-w-0 shrink flex flex-col"
           style={{
             // Closed rightbar: the chat takes its space.
             width:
@@ -1413,7 +1366,10 @@ const ChatComponent = () => {
               "right"
             );
           }}
-          className="w-1 shrink-0 cursor-col-resize bg-white/10 transition hover:bg-blue-500"
+          role="separator"
+          aria-orientation="vertical"
+          data-dragging={dragging === "right"}
+          className="panel-resizer"
         />
 
 
@@ -1422,7 +1378,7 @@ const ChatComponent = () => {
         ================================================== */}
 
         <div
-          className="h-full min-h-0 min-w-0 shrink-0 overflow-hidden flex flex-col border-l"
+          className="app-card app-card-page h-full min-h-0 min-w-0 shrink flex flex-col"
           style={{
             width:
               `${rightWidth}%`,
@@ -1460,6 +1416,7 @@ const ChatComponent = () => {
         </>)}
 
       </div>
+      )}
 
     </div>
   );

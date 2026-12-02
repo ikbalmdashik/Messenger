@@ -3,18 +3,29 @@
 import React, { useCallback, useEffect, useState } from "react";
 
 import axios from "axios";
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
-import { Avatar, Box, Button, Flex, Separator, Text } from "@radix-ui/themes";
+import { Avatar, Flex } from "@radix-ui/themes";
+
+import { ShieldCheck, UserRound } from "lucide-react";
 
 import API_ENDPOINTS, { BlockedUser } from "@/app/routes/api";
 import { getErrorMessage } from "@/app/lib/apiError";
 import { initialsOf } from "@/app/lib/profile";
 
-import { Muted, SettingsCard } from "./ui";
+import {
+  Muted,
+  SettingsGroup,
+  SettingsItem,
+  SettingsPage,
+  useSubPage,
+} from "./ui";
 
 const BlockedSection: React.FC = () => {
+  const router = useRouter();
+  const { page, open, close } = useSubPage();
+
   const [blocked, setBlocked] = useState<BlockedUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -56,6 +67,7 @@ const BlockedSection: React.FC = () => {
       );
 
       toast.success(`${user.fullName} was unblocked.`);
+      close();
     } catch (error) {
       toast.error(getErrorMessage(error, "Couldn't unblock."));
     } finally {
@@ -63,54 +75,73 @@ const BlockedSection: React.FC = () => {
     }
   };
 
+  const opened = blocked.find((user) => `blocked-${user.userId}` === page);
+
+  if (opened) {
+    return (
+      <SettingsPage title={opened.fullName} onBack={close}>
+        <SettingsGroup title="Details">
+          <SettingsItem label="Username" value={`@${opened.publicId}`} />
+          <SettingsItem
+            label="Blocked since"
+            value={new Date(opened.blockedAt).toLocaleDateString()}
+          />
+          <SettingsItem
+            icon={<UserRound size={16} />}
+            label="View profile"
+            onClick={() =>
+              router.push(`/${encodeURIComponent(opened.publicId)}`)
+            }
+          />
+        </SettingsGroup>
+
+        <SettingsGroup
+          title={`Unblock ${opened.fullName}?`}
+          footer="You'll be able to message each other again."
+        >
+          <SettingsItem
+            icon={<ShieldCheck size={16} />}
+            label="Unblock"
+            chevron={false}
+            loading={busyId === opened.userId}
+            onClick={() => void unblock(opened)}
+          />
+        </SettingsGroup>
+      </SettingsPage>
+    );
+  }
+
   return (
-    <SettingsCard
-      title="Blocked people"
-      description="Blocked people can't message you, add you to groups or see your private details. Block someone from their chat or profile."
-    >
+    <Flex direction="column" gap="5">
       {loading ? (
         <Muted>Loading…</Muted>
-      ) : blocked.length === 0 ? (
-        <Muted>You haven&apos;t blocked anyone.</Muted>
       ) : (
-        <Flex direction="column">
-          {blocked.map((user, index) => (
-            <Box key={user.userId}>
-              {index > 0 && <Separator size="4" />}
-
-              <Flex align="center" gap="3" py="3">
-                <Avatar
-                  size="2"
-                  radius="full"
-                  fallback={initialsOf(user.fullName)}
-                />
-
-                <Box className="min-w-0 flex-1">
-                  <Link
-                    href={`/${encodeURIComponent(user.publicId)}`}
-                    className="block truncate text-sm font-medium hover:underline"
-                  >
-                    {user.fullName}
-                  </Link>
-                  <Text size="1" color="gray">
-                    @{user.publicId}
-                  </Text>
-                </Box>
-
-                <Button
-                  variant="soft"
-                  color="gray"
-                  onClick={() => unblock(user)}
-                  loading={busyId === user.userId}
-                >
-                  Unblock
-                </Button>
-              </Flex>
-            </Box>
-          ))}
-        </Flex>
+        <SettingsGroup
+          title="Blocked people"
+          footer="Blocked people can't message you, add you to groups or see your private details. Block someone from their chat or profile."
+        >
+          {blocked.length === 0 ? (
+            <SettingsItem label="You haven't blocked anyone" />
+          ) : (
+            blocked.map((user) => (
+              <SettingsItem
+                key={user.userId}
+                icon={
+                  <Avatar
+                    size="1"
+                    radius="full"
+                    fallback={initialsOf(user.fullName)}
+                  />
+                }
+                label={user.fullName}
+                hint={`@${user.publicId}`}
+                onClick={() => open(`blocked-${user.userId}`)}
+              />
+            ))
+          )}
+        </SettingsGroup>
       )}
-    </SettingsCard>
+    </Flex>
   );
 };
 

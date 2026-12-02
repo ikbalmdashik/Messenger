@@ -2,8 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { EventEmitter } from 'events';
 
 export type SessionEvent =
-  | { type: 'created'; userId: number; sessionId: number }
-  | { type: 'revoked'; userId: number; sessionId: number };
+  | { type: 'created'; accountId: number; sessionId: number }
+  | { type: 'revoked'; accountId: number; sessionId: number }
+  /** The session now uses another chat profile (or none). */
+  | { type: 'profile_changed'; accountId: number; sessionId: number };
 
 /**
  * In-process bus between AuthService (which changes
